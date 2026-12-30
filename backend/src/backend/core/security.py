@@ -161,3 +161,96 @@ class BoundedLoginRateLimiter:
         """Return current number of keys stored in memory."""
         with self._lock:
             return len(self._buckets)
+
+
+class BoundedSlidingWindowRateLimiter:
+    """Thread-safe, memory-bounded generic sliding-window rate limiter.
+
+    NOTE: This in-memory limiter protects a single Python process during local
+    development or single-worker deployments. It is NOT shared across multiple
+    worker processes or containers; production multi-worker deployments must
+    enforce shared or API-gateway rate limiting in addition to this safeguard.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_keys: int = 4096,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._max_keys = max_keys
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._buckets: OrderedDict[str, tuple[deque[float], float]] = OrderedDict()
+
+    def _prune_bucket(
+        self, key: str, now: float, window_seconds: float
+    ) -> deque[float] | None:
+        entry = self._buckets.get(key)
+        if entry is None:
+            return None
+        bucket, _ = entry
+        cutoff = now - window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if not bucket:
+            del self._buckets[key]
+            return None
+        return bucket
+
+    def _evict_if_full(self, now: float) -> None:
+        if len(self._buckets) < self._max_keys:
+            return
+
+        expired_keys = [
+            existing_key
+            for existing_key, (timestamps, win) in self._buckets.items()
+            if not timestamps or timestamps[-1] <= (now - win)
+        ]
+        for expired_key in expired_keys:
+            del self._buckets[expired_key]
+
+        while len(self._buckets) >= self._max_keys:
+            self._buckets.popitem(last=False)
+
+    def check_and_record(
+        self,
+        key: str,
+        *,
+        max_requests: int,
+        window_seconds: float,
+    ) -> None:
+        """Check sliding-window quota for key and record a new request if allowed."""
+        normalized_key = (key or "unknown").strip().lower()[:256]
+
+        with self._lock:
+            now = self._clock()
+            bucket = self._prune_bucket(normalized_key, now, window_seconds)
+
+            if bucket is not None and len(bucket) >= max_requests:
+                oldest = bucket[0]
+                remaining = (oldest + window_seconds) - now
+                raise RateLimitExceededError(
+                    retry_after_seconds=max(1, math.ceil(remaining)),
+                    message="Too many requests. Please try again later.",
+                )
+
+            if bucket is not None:
+                self._buckets.move_to_end(normalized_key)
+                bucket.append(now)
+                self._buckets[normalized_key] = (bucket, window_seconds)
+                return
+
+            self._evict_if_full(now)
+            self._buckets[normalized_key] = (deque([now]), window_seconds)
+
+    def reset(self) -> None:
+        """Clear all tracked entries (intended for automated tests)."""
+        with self._lock:
+            self._buckets.clear()
+
+    @property
+    def tracked_key_count(self) -> int:
+        """Return current number of keys stored in memory."""
+        with self._lock:
+            return len(self._buckets)

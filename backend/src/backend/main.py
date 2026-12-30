@@ -16,6 +16,10 @@ from backend.modules.categories.router import (
     admin_router as admin_categories_router,
     public_router as public_categories_router,
 )
+from backend.modules.customer_auth.router import (
+    auth_router as customer_auth_router,
+    profile_router as customer_profile_router,
+)
 from backend.modules.menu.router import (
     admin_router as admin_menu_router,
     public_router as public_menu_router,
@@ -62,7 +66,7 @@ def create_app() -> FastAPI:
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
         headers: dict[str, str] = {}
-        if request.url.path.startswith("/api/v1/admin"):
+        if request.url.path.startswith(("/api/v1/admin", "/api/v1/customer")):
             headers["Cache-Control"] = "no-store"
 
         return JSONResponse(
@@ -76,6 +80,8 @@ def create_app() -> FastAPI:
     application.include_router(public_categories_router)
     application.include_router(admin_menu_router)
     application.include_router(public_menu_router)
+    application.include_router(customer_auth_router)
+    application.include_router(customer_profile_router)
     return application
 
 

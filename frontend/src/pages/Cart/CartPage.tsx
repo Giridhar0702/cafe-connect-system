@@ -1,11 +1,20 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useStore } from '../../store/StoreContext';
-import { Plus, Minus, Trash2, ArrowRight } from 'lucide-react';
+import { Plus, Minus, Trash2, ArrowRight, AlertTriangle, UtensilsCrossed } from 'lucide-react';
 
 const Cart: React.FC = () => {
-  const { cart, updateCartQuantity, removeFromCart, clearCart } = useStore();
+  const {
+    cart,
+    updateCartQuantity,
+    removeFromCart,
+    clearCart,
+    incompatibleCartItemIds,
+    removeIncompatibleCartItems,
+  } = useStore();
   const navigate = useNavigate();
+  const incompatibleSet = new Set(incompatibleCartItemIds);
+  const hasIncompatibleItems = incompatibleCartItemIds.length > 0;
 
   const subtotal = cart.reduce((acc, item) => acc + (item.price * item.quantity), 0);
   const delivery = subtotal > 0 ? 30 : 0;
@@ -36,6 +45,25 @@ const Cart: React.FC = () => {
     <div className="min-h-screen bg-gray-50 py-12">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <h1 className="text-3xl font-bold text-gray-900 mb-8">MY CART</h1>
+
+        {hasIncompatibleItems && (
+          <div className="mb-6 p-4 bg-amber-50 border border-amber-200 text-amber-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                <strong>Action required:</strong> {incompatibleCartItemIds.length}{' '}
+                {incompatibleCartItemIds.length === 1 ? 'item is' : 'items are'} no longer available on the current menu. Please remove them before proceeding to checkout.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={removeIncompatibleCartItems}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs whitespace-nowrap transition"
+            >
+              Remove unavailable items
+            </button>
+          </div>
+        )}
         
         <div className="flex flex-col lg:flex-row gap-12">
           {/* Cart Items */}
@@ -51,13 +79,26 @@ const Cart: React.FC = () => {
                 </button>
               </div>
               <ul className="divide-y divide-gray-100">
-                {cart.map(item => (
-                  <li key={item.id} className="p-6 flex flex-col sm:flex-row items-center gap-6">
-                    <img src={item.imageUrl} alt={item.name} className="w-24 h-24 object-cover rounded-xl shadow-sm" />
+                {cart.map(item => {
+                  const isIncompatible = incompatibleSet.has(item.id);
+                  return (
+                  <li key={item.id} className={`p-6 flex flex-col sm:flex-row items-center gap-6 ${isIncompatible ? 'bg-amber-50/40' : ''}`}>
+                    {item.imageUrl ? (
+                      <img src={item.imageUrl} alt={item.name} className="w-24 h-24 object-cover rounded-xl shadow-sm" />
+                    ) : (
+                      <div className="w-24 h-24 bg-gray-100 rounded-xl shadow-sm flex items-center justify-center text-gray-400 shrink-0">
+                        <UtensilsCrossed className="w-8 h-8" />
+                      </div>
+                    )}
                     
                     <div className="flex-1 text-center sm:text-left">
                       <h3 className="text-lg font-bold text-gray-900 mb-1">{item.name}</h3>
-                      <p className="text-primary-600 font-semibold mb-4 sm:mb-0">₹{item.price}</p>
+                      <p className="text-primary-600 font-semibold mb-4 sm:mb-0">₹{item.price.toFixed(2)}</p>
+                      {isIncompatible && (
+                        <p className="text-xs font-semibold text-amber-700 mt-1">
+                          Unavailable or outdated item — remove to continue
+                        </p>
+                      )}
                     </div>
                     
                     <div className="flex items-center gap-6">
@@ -70,14 +111,15 @@ const Cart: React.FC = () => {
                         </button>
                         <span className="w-10 text-center font-semibold text-gray-900">{item.quantity}</span>
                         <button 
+                          disabled={isIncompatible}
                           onClick={() => updateCartQuantity(item.id, item.quantity + 1)}
-                          className="p-2 text-gray-600 hover:bg-gray-200 rounded-r-lg transition"
+                          className="p-2 text-gray-600 hover:bg-gray-200 rounded-r-lg transition disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                           <Plus className="w-4 h-4" />
                         </button>
                       </div>
                       <div className="text-right min-w-[80px]">
-                        <p className="font-bold text-gray-900">₹{item.price * item.quantity}</p>
+                        <p className="font-bold text-gray-900">₹{(item.price * item.quantity).toFixed(2)}</p>
                       </div>
                       <button 
                         onClick={() => removeFromCart(item.id)}
@@ -87,7 +129,8 @@ const Cart: React.FC = () => {
                       </button>
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </div>
           </div>
@@ -129,8 +172,9 @@ const Cart: React.FC = () => {
               </div>
 
               <button 
+                disabled={hasIncompatibleItems}
                 onClick={() => navigate('/checkout')}
-                className="w-full py-4 bg-primary-600 text-white rounded-xl font-bold text-lg hover:bg-primary-700 transition shadow-lg hover:shadow-primary-500/30 flex items-center justify-center group"
+                className="w-full py-4 bg-primary-600 text-white rounded-xl font-bold text-lg hover:bg-primary-700 transition shadow-lg hover:shadow-primary-500/30 flex items-center justify-center group disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Proceed to Checkout
                 <ArrowRight className="w-5 h-5 ml-2 group-hover:translate-x-1 transition-transform" />

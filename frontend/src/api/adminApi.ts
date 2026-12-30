@@ -291,3 +291,110 @@ export function reorderAdminCategories(
     }
   );
 }
+
+export type FoodTypeApi = 'veg' | 'non_veg' | 'egg';
+
+export interface AdminFoodItem {
+  id: string;
+  name: string;
+  category_id: string | null;
+  category_name: string;
+  food_type: FoodTypeApi;
+  price: string;
+  description: string | null;
+  image_url: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminFoodItemListResponse {
+  items: AdminFoodItem[];
+  total: number;
+}
+
+export interface CreateFoodItemPayload {
+  name: string;
+  category_id: string;
+  food_type: FoodTypeApi;
+  price: string;
+  description: string | null;
+  image_url: string | null;
+  is_active?: boolean;
+}
+
+export interface UpdateFoodItemPayload {
+  name?: string;
+  category_id?: string;
+  food_type?: FoodTypeApi;
+  price?: string;
+  description?: string | null;
+  image_url?: string | null;
+  is_active?: boolean;
+}
+
+export function getAdminFoodItems(
+  signal?: AbortSignal
+): Promise<AdminFoodItemListResponse> {
+  return adminRequest<AdminFoodItemListResponse>('/api/v1/admin/food-items', {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function getAdminFoodItem(
+  foodItemId: string,
+  signal?: AbortSignal
+): Promise<AdminFoodItem> {
+  return adminRequest<AdminFoodItem>(
+    `/api/v1/admin/food-items/${encodeURIComponent(foodItemId)}`,
+    {
+      method: 'GET',
+      signal,
+    }
+  );
+}
+
+export function createAdminFoodItem(
+  payload: CreateFoodItemPayload
+): Promise<AdminFoodItem> {
+  return adminRequest<AdminFoodItem>('/api/v1/admin/food-items', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function updateAdminFoodItem(
+  foodItemId: string,
+  payload: UpdateFoodItemPayload
+): Promise<AdminFoodItem> {
+  return adminRequest<AdminFoodItem>(
+    `/api/v1/admin/food-items/${encodeURIComponent(foodItemId)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
+}
+
+export function updateAdminFoodItemAvailability(
+  foodItemId: string,
+  isActive: boolean
+): Promise<AdminFoodItem> {
+  return adminRequest<AdminFoodItem>(
+    `/api/v1/admin/food-items/${encodeURIComponent(foodItemId)}/availability`,
+    {
+      method: 'PATCH',
+      body: { is_active: isActive },
+    }
+  );
+}
+
+export function deleteAdminFoodItem(foodItemId: string): Promise<void> {
+  return adminRequest<void>(
+    `/api/v1/admin/food-items/${encodeURIComponent(foodItemId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}

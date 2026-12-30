@@ -79,3 +79,32 @@ class InvalidCategoryReorderError(Exception):
         message: str = "Category reorder request must include every existing category ID exactly once.",
     ) -> None:
         super().__init__(message)
+
+
+class FoodItemNotFoundError(Exception):
+    """Raised when a requested food item does not exist."""
+
+    def __init__(self, message: str = "Food item not found.") -> None:
+        super().__init__(message)
+
+
+class FoodItemInUseError(Exception):
+    """Raised when attempting to delete a food item referenced by existing records."""
+
+    def __init__(
+        self,
+        message: str = (
+            "Cannot delete food item because it is referenced by existing records. "
+            "Deactivate the item instead."
+        ),
+    ) -> None:
+        super().__init__(message)
+
+
+class InvalidCategoryReferenceError(Exception):
+    """Raised when a food item references a nonexistent category ID."""
+
+    def __init__(
+        self, message: str = "Selected category does not exist."
+    ) -> None:
+        super().__init__(message)

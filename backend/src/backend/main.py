@@ -16,6 +16,10 @@ from backend.modules.categories.router import (
     admin_router as admin_categories_router,
     public_router as public_categories_router,
 )
+from backend.modules.menu.router import (
+    admin_router as admin_menu_router,
+    public_router as public_menu_router,
+)
 
 
 def _sanitize_validation_errors(
@@ -70,6 +74,8 @@ def create_app() -> FastAPI:
     application.include_router(admin_auth_router)
     application.include_router(admin_categories_router)
     application.include_router(public_categories_router)
+    application.include_router(admin_menu_router)
+    application.include_router(public_menu_router)
     return application
 
 

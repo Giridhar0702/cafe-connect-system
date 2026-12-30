@@ -1,6 +1,11 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useCallback, useContext, useState, useEffect, useMemo } from 'react';
 import type { FoodItem, FoodCategory, Order, CartItem, Review, Offer, DeliveryLocation, DeliveryPartner, CategoryItem } from '../types';
 import { initialFoods, initialCategories, initialOrders, initialReviews, initialOffers, initialLocations } from '../mocks/mockData';
+import { mapApiFoodTypeToUi, type PublicMenuCategory } from '../api/publicApi';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const isValidUuid = (value: string): boolean => UUID_REGEX.test(value);
 
 interface StoreContextType {
   foods: FoodItem[];
@@ -37,6 +42,10 @@ interface StoreContextType {
   removeFromCart: (id: string) => void;
   updateCartQuantity: (id: string, quantity: number) => void;
   clearCart: () => void;
+  syncPublicMenuCatalog: (menuCategories: PublicMenuCategory[]) => void;
+  isCatalogSynced: boolean;
+  incompatibleCartItemIds: string[];
+  removeIncompatibleCartItems: () => void;
   
   placeOrder: (order: Omit<Order, 'id' | 'status' | 'date'>) => string;
   updateOrderStatus: (id: string, status: Order['status'], deliveryManName?: string, deliveryManPhone?: string) => void;
@@ -119,6 +128,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const saved = localStorage.getItem('cart');
     return saved ? JSON.parse(saved) : [];
   });
+  const [isCatalogSynced, setIsCatalogSynced] = useState(false);
   
   const [locations, setLocations] = useState<DeliveryLocation[]>(() => {
     const saved = localStorage.getItem('locations');
@@ -233,6 +243,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const addToCart = (food: FoodItem) => {
+    if (!food.available) return;
     setCart(prev => {
       const existing = prev.find(item => item.id === food.id);
       if (existing) {
@@ -242,17 +253,62 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
-  const removeFromCart = (id: string) => setCart(cart.filter(item => item.id !== id));
+  const removeFromCart = (id: string) => setCart(prev => prev.filter(item => item.id !== id));
   
   const updateCartQuantity = (id: string, quantity: number) => {
     if (quantity <= 0) {
       removeFromCart(id);
       return;
     }
-    setCart(cart.map(item => item.id === id ? { ...item, quantity } : item));
+    setCart(prev => prev.map(item => item.id === id ? { ...item, quantity } : item));
   };
   
   const clearCart = () => setCart([]);
+
+  const syncPublicMenuCatalog = useCallback((menuCategories: PublicMenuCategory[]) => {
+    const mappedCategories: CategoryItem[] = menuCategories.map(cat => ({
+      id: cat.id,
+      name: cat.name,
+      displayOrder: cat.display_order,
+      isActive: true,
+    }));
+
+    const mappedFoods: FoodItem[] = menuCategories.flatMap(cat =>
+      cat.items.map(item => ({
+        id: item.id,
+        name: item.name,
+        description: item.description ?? '',
+        price: Number.parseFloat(item.price),
+        category: cat.name,
+        imageUrl: item.image_url ?? '',
+        available: true,
+        featured: false,
+        foodType: mapApiFoodTypeToUi(item.food_type),
+      }))
+    );
+
+    setCategoryItems(mappedCategories);
+    setFoods(mappedFoods);
+    setIsCatalogSynced(true);
+  }, []);
+
+  const incompatibleCartItemIds = useMemo(() => {
+    const availableFoodIds = new Set(
+      foods.filter(f => f.available).map(f => f.id)
+    );
+    return cart
+      .filter(item => {
+        if (!isValidUuid(item.id)) return true;
+        if (isCatalogSynced && !availableFoodIds.has(item.id)) return true;
+        return false;
+      })
+      .map(item => item.id);
+  }, [cart, foods, isCatalogSynced]);
+
+  const removeIncompatibleCartItems = useCallback(() => {
+    const incompatibleSet = new Set(incompatibleCartItemIds);
+    setCart(prev => prev.filter(item => !incompatibleSet.has(item.id)));
+  }, [incompatibleCartItemIds]);
 
   const placeOrder = (orderData: Omit<Order, 'id' | 'status' | 'date'>) => {
     const id = `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -374,6 +430,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       addCategory, deleteCategory,
       addCategoryItem, updateCategoryItem, deleteCategoryItem, toggleCategoryItemActive, reorderCategoryItems,
       addToCart, removeFromCart, updateCartQuantity, clearCart,
+      syncPublicMenuCatalog, isCatalogSynced, incompatibleCartItemIds, removeIncompatibleCartItems,
       placeOrder, updateOrderStatus,
       addOffer, toggleOfferActive, deleteOffer,
       locations, addLocation, updateLocation, toggleLocationActive, deleteLocation,

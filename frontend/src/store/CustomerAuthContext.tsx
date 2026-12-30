@@ -16,6 +16,7 @@ import {
 import {
   CustomerAuthContext,
   type CustomerAuthStatus,
+  type CustomerSessionCheckResult,
   type PendingOtpChallenge,
 } from './customerAuthStore.ts';
 
@@ -272,6 +273,73 @@ export const CustomerAuthProvider: React.FC<{ children: React.ReactNode }> = ({
     [checkSession]
   );
 
+  /**
+   * Explicitly verify the active `customer_session` cookie against
+   * `GET /api/v1/customer/auth/me` and return the resolved outcome without
+   * falsely logging out on temporary network or 503 failures.
+   */
+  const verifySession = useCallback(async (): Promise<CustomerSessionCheckResult> => {
+    abortActiveCheck();
+    const controller = new AbortController();
+    activeCheckControllerRef.current = controller;
+    const requestGeneration = authGenerationRef.current;
+
+    try {
+      const data = await getCustomerSession(controller.signal);
+      if (requestGeneration !== authGenerationRef.current) {
+        return {
+          status: data.customer.profile_completed
+            ? 'authenticated'
+            : 'profile_incomplete',
+          customer: data.customer,
+          error: null,
+        };
+      }
+      applySessionDetail(data.customer);
+      return {
+        status: data.customer.profile_completed
+          ? 'authenticated'
+          : 'profile_incomplete',
+        customer: data.customer,
+        error: null,
+      };
+    } catch (err) {
+      if (err instanceof CustomerApiError && err.status === 401) {
+        if (requestGeneration === authGenerationRef.current) {
+          setCustomer(null);
+          setServiceError(null);
+          setStatus('unauthenticated');
+        }
+        return {
+          status: 'unauthenticated',
+          customer: null,
+          error: null,
+        };
+      }
+
+      const message = formatServiceUnavailableMessage(err);
+      if (requestGeneration === authGenerationRef.current) {
+        setStatus((prev) => {
+          if (prev === 'checking') {
+            setCustomer(null);
+            setServiceError(message);
+            return 'unavailable';
+          }
+          return prev;
+        });
+      }
+      return {
+        status: 'unavailable',
+        customer: null,
+        error: message,
+      };
+    } finally {
+      if (activeCheckControllerRef.current === controller) {
+        activeCheckControllerRef.current = null;
+      }
+    }
+  }, [abortActiveCheck, applySessionDetail]);
+
   return (
     <CustomerAuthContext.Provider
       value={{
@@ -287,6 +355,7 @@ export const CustomerAuthProvider: React.FC<{ children: React.ReactNode }> = ({
         completeProfile,
         updateProfile,
         refreshSession,
+        verifySession,
         logout,
         clearPendingChallenge,
         invalidateSession,

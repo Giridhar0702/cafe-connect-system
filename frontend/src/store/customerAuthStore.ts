@@ -20,6 +20,12 @@ export interface PendingOtpChallenge {
   resendAfterSeconds: number;
 }
 
+export interface CustomerSessionCheckResult {
+  status: CustomerAuthStatus;
+  customer: CustomerProfileDetail | null;
+  error: string | null;
+}
+
 export interface CustomerAuthContextValue {
   status: CustomerAuthStatus;
   customer: CustomerProfileDetail | null;
@@ -35,6 +41,7 @@ export interface CustomerAuthContextValue {
   completeProfile: (fullName: string) => Promise<CustomerProfileResponse>;
   updateProfile: (fullName: string) => Promise<CustomerProfileResponse>;
   refreshSession: (options?: { silent?: boolean }) => Promise<void>;
+  verifySession: () => Promise<CustomerSessionCheckResult>;
   logout: () => Promise<void>;
   clearPendingChallenge: () => void;
   invalidateSession: () => void;

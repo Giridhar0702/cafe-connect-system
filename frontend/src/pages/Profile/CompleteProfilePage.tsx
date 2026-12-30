@@ -1,8 +1,12 @@
 import React, { useRef, useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, RefreshCw, UserCheck } from 'lucide-react';
 import { CustomerApiError } from '../../api/customerAuthApi.ts';
 import { useCustomerAuth } from '../../store/customerAuthStore.ts';
+import {
+  buildCustomerAuthPath,
+  resolveSafeReturnTo,
+} from '../../utils/customerAuthNavigation.ts';
 import {
   MAX_CUSTOMER_NAME_LENGTH,
   formatIndianMobileWithCode,
@@ -28,6 +32,8 @@ function mapCompleteProfileErrorMessage(err: unknown): string {
 
 const CompleteProfilePage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const returnTo = resolveSafeReturnTo(searchParams.get('returnTo'));
   const {
     status,
     customer,
@@ -89,12 +95,17 @@ const CompleteProfilePage: React.FC = () => {
   }
 
   if (status === 'authenticated') {
-    return <Navigate to="/profile" replace />;
+    return <Navigate to={returnTo} replace />;
   }
 
   // Block direct access without a verified incomplete session.
   if (status !== 'profile_incomplete' || !customer) {
-    return <Navigate to="/profile/login" replace />;
+    return (
+      <Navigate
+        to={buildCustomerAuthPath('/profile/login', returnTo)}
+        replace
+      />
+    );
   }
 
   const nameValidationError = getCustomerNameValidationError(fullName);
@@ -122,15 +133,17 @@ const CompleteProfilePage: React.FC = () => {
 
     try {
       await completeProfile(normalizeCustomerName(fullName));
-      navigate('/profile', { replace: true });
+      navigate(returnTo, { replace: true });
     } catch (err) {
       if (err instanceof CustomerApiError && err.status === 409) {
         await refreshSession({ silent: true });
-        navigate('/profile', { replace: true });
+        navigate(returnTo, { replace: true });
         return;
       }
       if (err instanceof CustomerApiError && err.status === 401) {
-        navigate('/profile/login', { replace: true });
+        navigate(buildCustomerAuthPath('/profile/login', returnTo), {
+          replace: true,
+        });
         return;
       }
       setErrorMessage(mapCompleteProfileErrorMessage(err));

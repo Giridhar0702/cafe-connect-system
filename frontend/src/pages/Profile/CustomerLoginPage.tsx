@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -13,6 +13,10 @@ import {
   getCustomerOtpStatus,
 } from '../../api/customerAuthApi.ts';
 import { useCustomerAuth } from '../../store/customerAuthStore.ts';
+import {
+  buildCustomerAuthPath,
+  resolveSafeReturnTo,
+} from '../../utils/customerAuthNavigation.ts';
 import {
   formatIndianMobileWithCode,
   getMobileValidationError,
@@ -54,6 +58,8 @@ function formatDeliveryChannel(channel: 'sms' | 'whatsapp' | null): string {
 
 const CustomerLoginPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const returnTo = resolveSafeReturnTo(searchParams.get('returnTo'));
   const {
     status,
     pendingChallenge,
@@ -202,11 +208,16 @@ const CustomerLoginPage: React.FC = () => {
   }
 
   if (status === 'authenticated') {
-    return <Navigate to="/profile" replace />;
+    return <Navigate to={returnTo} replace />;
   }
 
   if (status === 'profile_incomplete') {
-    return <Navigate to="/profile/complete-profile" replace />;
+    return (
+      <Navigate
+        to={buildCustomerAuthPath('/profile/complete-profile', returnTo)}
+        replace
+      />
+    );
   }
 
   const isOtpSectionVisible = pendingChallenge !== null;
@@ -430,9 +441,12 @@ const CustomerLoginPage: React.FC = () => {
       stopStatusPolling();
       setOtpDigits(INITIAL_OTP_DIGITS);
       if (result.profile_completed) {
-        navigate('/profile', { replace: true });
+        navigate(returnTo, { replace: true });
       } else {
-        navigate('/profile/complete-profile', { replace: true });
+        navigate(
+          buildCustomerAuthPath('/profile/complete-profile', returnTo),
+          { replace: true }
+        );
       }
     } catch (err) {
       setErrorMessage(

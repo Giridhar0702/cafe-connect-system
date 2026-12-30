@@ -104,6 +104,13 @@ function buildContextValue(
     completeProfile: overrides.completeProfile ?? noopAsync,
     updateProfile: overrides.updateProfile ?? noopAsync,
     refreshSession: overrides.refreshSession ?? (async () => {}),
+    verifySession:
+      overrides.verifySession ??
+      (async () => ({
+        status: overrides.status,
+        customer,
+        error: overrides.serviceError ?? null,
+      })),
     logout: overrides.logout ?? (async () => {}),
     clearPendingChallenge: overrides.clearPendingChallenge ?? (() => {}),
     invalidateSession: overrides.invalidateSession ?? (() => {}),

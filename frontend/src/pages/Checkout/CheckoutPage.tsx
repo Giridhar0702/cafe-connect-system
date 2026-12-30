@@ -4,6 +4,8 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { useStore } from '../../store/StoreContext';
+import { useCustomerAuth } from '../../store/customerAuthStore.ts';
+import { formatIndianMobileWithCode } from '../../utils/customerAuthValidation.ts';
 import { CreditCard, Wallet, Banknote, MapPin, Building, Home, Sun, Moon, Coffee } from 'lucide-react';
 
 const isCutoffPassed = (cutoff?: string) => {
@@ -39,12 +41,19 @@ type CheckoutFormValues = {
 };
 
 const Checkout: React.FC = () => {
-  const { cart, placeOrder, locations } = useStore();
+  const { cart, placeOrder, locations, incompatibleCartItemIds } = useStore();
+  const { status, customer } = useCustomerAuth();
   const navigate = useNavigate();
+
+  const verifiedFullName = customer?.full_name ?? '';
+  const verifiedMobileFormatted = customer
+    ? formatIndianMobileWithCode(customer.mobile_number)
+    : '';
+  const hasIncompatibleItems = incompatibleCartItemIds.length > 0;
 
   const checkoutSchema = React.useMemo(() => {
     return z.object({
-      fullName: z.string().min(2, 'Name is required'),
+      fullName: z.string().min(1, 'Name is required'),
       phone: z.string().min(10, 'Valid phone number is required'),
       locationType: z.string().min(1, 'Location is required'),
       mealType: z.enum(['Breakfast', 'Lunch', 'Dinner']).optional(),
@@ -118,11 +127,23 @@ const Checkout: React.FC = () => {
   const { register, handleSubmit, formState: { errors }, watch, setValue } = useForm<CheckoutFormValues>({
     resolver: zodResolver(checkoutSchema),
     defaultValues: {
+      fullName: verifiedFullName,
+      phone: verifiedMobileFormatted,
       locationType: locations.find(l => l.active)?.id || '',
       paymentMethod: 'UPI',
       agreeTerms: false
     }
   });
+
+  // Keep read-only personal detail fields synced with the backend-verified session.
+  React.useEffect(() => {
+    if (status === 'authenticated' && customer && customer.profile_completed) {
+      setValue('fullName', customer.full_name ?? '', { shouldValidate: true });
+      setValue('phone', formatIndianMobileWithCode(customer.mobile_number), {
+        shouldValidate: true,
+      });
+    }
+  }, [customer, setValue, status]);
 
   const paymentMethod = watch('paymentMethod');
   const locationType = watch('locationType');
@@ -148,12 +169,19 @@ const Checkout: React.FC = () => {
   const isOrderPlaced = React.useRef(false);
 
   React.useEffect(() => { 
-    if (cart.length === 0 && !isOrderPlaced.current) {
+    if ((cart.length === 0 || hasIncompatibleItems) && !isOrderPlaced.current) {
       navigate('/cart'); 
     }
-  }, [cart.length, navigate]);
+  }, [cart.length, hasIncompatibleItems, navigate]);
 
-  if (cart.length === 0) {
+  // Defense-in-depth: never render checkout customer details without a verified session.
+  if (
+    status !== 'authenticated' ||
+    !customer ||
+    !customer.profile_completed ||
+    cart.length === 0 ||
+    hasIncompatibleItems
+  ) {
     return null;
   }
 
@@ -178,8 +206,8 @@ const Checkout: React.FC = () => {
     }
 
     const orderData = {
-      customerName: data.fullName,
-      phone: data.phone,
+      customerName: verifiedFullName,
+      phone: customer.mobile_number,
       address: `${finalAddress}${data.landmark ? ` (Landmark: ${data.landmark})` : ''}`,
       items: cart,
       total,
@@ -203,13 +231,27 @@ const Checkout: React.FC = () => {
               <h2 className="text-xl font-bold text-gray-900 mb-6 pb-4 border-b">Personal Details</h2>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Full Name</label>
-                  <input {...register('fullName')} type="text" className="w-full p-3 border border-gray-300 rounded-lg focus:ring-primary-500 focus:border-primary-500" />
+                  <label htmlFor="checkout-full-name" className="block text-sm font-medium text-gray-700 mb-1">Full Name</label>
+                  <input
+                    id="checkout-full-name"
+                    type="text"
+                    value={verifiedFullName}
+                    readOnly
+                    aria-readonly="true"
+                    className="w-full p-3 border border-gray-300 rounded-lg bg-gray-50 text-gray-500 cursor-not-allowed focus:outline-none"
+                  />
                   {errors.fullName && <p className="mt-1 text-sm text-red-600">{errors.fullName.message}</p>}
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Phone Number</label>
-                  <input {...register('phone')} type="tel" className="w-full p-3 border border-gray-300 rounded-lg focus:ring-primary-500 focus:border-primary-500" />
+                  <label htmlFor="checkout-phone-number" className="block text-sm font-medium text-gray-700 mb-1">Phone Number</label>
+                  <input
+                    id="checkout-phone-number"
+                    type="tel"
+                    value={verifiedMobileFormatted}
+                    readOnly
+                    aria-readonly="true"
+                    className="w-full p-3 border border-gray-300 rounded-lg bg-gray-50 text-gray-500 cursor-not-allowed focus:outline-none"
+                  />
                   {errors.phone && <p className="mt-1 text-sm text-red-600">{errors.phone.message}</p>}
                 </div>
               </div>

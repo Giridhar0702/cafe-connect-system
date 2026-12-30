@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useStore } from '../../store/StoreContext';
-import { Plus, Minus, Trash2, ArrowRight, AlertTriangle, UtensilsCrossed } from 'lucide-react';
+import { useCustomerAuth } from '../../store/customerAuthStore.ts';
+import { buildCustomerAuthPath } from '../../utils/customerAuthNavigation.ts';
+import { Plus, Minus, Trash2, ArrowRight, AlertTriangle, AlertCircle, UtensilsCrossed } from 'lucide-react';
 
 const Cart: React.FC = () => {
   const {
@@ -12,9 +14,53 @@ const Cart: React.FC = () => {
     incompatibleCartItemIds,
     removeIncompatibleCartItems,
   } = useStore();
+  const { verifySession } = useCustomerAuth();
   const navigate = useNavigate();
+  const [isCheckingAuth, setIsCheckingAuth] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const checkoutLockRef = useRef(false);
   const incompatibleSet = new Set(incompatibleCartItemIds);
   const hasIncompatibleItems = incompatibleCartItemIds.length > 0;
+
+  const handleProceedToCheckout = async () => {
+    if (
+      cart.length === 0 ||
+      hasIncompatibleItems ||
+      isCheckingAuth ||
+      checkoutLockRef.current
+    ) {
+      return;
+    }
+
+    checkoutLockRef.current = true;
+    setIsCheckingAuth(true);
+    setCheckoutError('');
+
+    try {
+      const result = await verifySession();
+      if (result.status === 'authenticated') {
+        navigate('/checkout');
+        return;
+      }
+      if (result.status === 'profile_incomplete') {
+        navigate(
+          buildCustomerAuthPath('/profile/complete-profile', '/checkout')
+        );
+        return;
+      }
+      if (result.status === 'unauthenticated') {
+        navigate(buildCustomerAuthPath('/profile/login', '/checkout'));
+        return;
+      }
+      setCheckoutError(
+        result.error ??
+          'Unable to verify your session right now. Please try again.'
+      );
+    } finally {
+      checkoutLockRef.current = false;
+      setIsCheckingAuth(false);
+    }
+  };
 
   const subtotal = cart.reduce((acc, item) => acc + (item.price * item.quantity), 0);
   const delivery = subtotal > 0 ? 30 : 0;
@@ -171,13 +217,31 @@ const Cart: React.FC = () => {
                 </div>
               </div>
 
+              {checkoutError && (
+                <div
+                  role="alert"
+                  className="mb-4 p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-start text-sm"
+                >
+                  <AlertCircle className="w-5 h-5 mr-2.5 shrink-0 text-red-600 mt-0.5" />
+                  <span className="font-medium">{checkoutError}</span>
+                </div>
+              )}
+
               <button 
-                disabled={hasIncompatibleItems}
-                onClick={() => navigate('/checkout')}
+                disabled={hasIncompatibleItems || isCheckingAuth}
+                onClick={() => {
+                  void handleProceedToCheckout();
+                }}
                 className="w-full py-4 bg-primary-600 text-white rounded-xl font-bold text-lg hover:bg-primary-700 transition shadow-lg hover:shadow-primary-500/30 flex items-center justify-center group disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Proceed to Checkout
-                <ArrowRight className="w-5 h-5 ml-2 group-hover:translate-x-1 transition-transform" />
+                {isCheckingAuth ? (
+                  'Checking session...'
+                ) : (
+                  <>
+                    Proceed to Checkout
+                    <ArrowRight className="w-5 h-5 ml-2 group-hover:translate-x-1 transition-transform" />
+                  </>
+                )}
               </button>
             </div>
           </div>

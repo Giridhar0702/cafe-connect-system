@@ -125,8 +125,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
   
   const [cart, setCart] = useState<CartItem[]>(() => {
-    const saved = localStorage.getItem('cart');
-    return saved ? JSON.parse(saved) : [];
+    try {
+      const saved = localStorage.getItem('cart');
+      if (!saved) return [];
+      const parsed: unknown = JSON.parse(saved);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (item): item is CartItem =>
+          typeof item === 'object' &&
+          item !== null &&
+          typeof (item as CartItem).id === 'string' &&
+          (item as CartItem).id.trim().length > 0 &&
+          typeof (item as CartItem).name === 'string' &&
+          typeof (item as CartItem).price === 'number' &&
+          Number.isFinite((item as CartItem).price) &&
+          typeof (item as CartItem).quantity === 'number' &&
+          Number.isInteger((item as CartItem).quantity) &&
+          (item as CartItem).quantity > 0
+      );
+    } catch {
+      return [];
+    }
   });
   const [isCatalogSynced, setIsCatalogSynced] = useState(false);
   
@@ -181,7 +200,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => { localStorage.setItem('orders', JSON.stringify(orders)); }, [orders]);
   useEffect(() => { localStorage.setItem('reviews', JSON.stringify(reviews)); }, [reviews]);
   useEffect(() => { localStorage.setItem('offers', JSON.stringify(offers)); }, [offers]);
-  useEffect(() => { localStorage.setItem('cart', JSON.stringify(cart)); }, [cart]);
+  useEffect(() => {
+    try {
+      localStorage.setItem('cart', JSON.stringify(cart));
+    } catch {
+      // Ignore storage quota or restricted browser context errors.
+    }
+  }, [cart]);
   useEffect(() => { localStorage.setItem('locations', JSON.stringify(locations)); }, [locations]);
   useEffect(() => { localStorage.setItem('deliveryPartners', JSON.stringify(deliveryPartners)); }, [deliveryPartners]);
 
@@ -289,6 +314,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     setCategoryItems(mappedCategories);
     setFoods(mappedFoods);
+    // Reconcile matching saved cart items against the live backend catalog while
+    // preserving item IDs, quantities, and keeping unavailable items visible so
+    // the cart UI can flag them for removal rather than silently dropping them.
+    const foodById = new Map(mappedFoods.map(food => [food.id, food]));
+    setCart(prev => {
+      let changed = false;
+      const next = prev.map(item => {
+        const live = foodById.get(item.id);
+        if (!live) return item;
+        if (
+          item.name === live.name &&
+          item.description === live.description &&
+          item.price === live.price &&
+          item.category === live.category &&
+          item.imageUrl === live.imageUrl &&
+          item.available === live.available &&
+          item.foodType === live.foodType
+        ) {
+          return item;
+        }
+        changed = true;
+        return {
+          ...item,
+          name: live.name,
+          description: live.description,
+          price: live.price,
+          category: live.category,
+          imageUrl: live.imageUrl,
+          available: live.available,
+          foodType: live.foodType,
+        };
+      });
+      return changed ? next : prev;
+    });
     setIsCatalogSynced(true);
   }, []);
 

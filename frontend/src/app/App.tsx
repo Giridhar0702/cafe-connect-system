@@ -17,6 +17,7 @@ import CustomerLoginPage from '../pages/Profile/CustomerLoginPage';
 import CompleteProfilePage from '../pages/Profile/CompleteProfilePage';
 import About from '../pages/About/About';
 import AdminLayout from '../components/layout/Sidebar/AdminLayout';
+import RequireCompletedCustomer from '../components/auth/RequireCompletedCustomer';
 import Dashboard from '../pages/Admin/Dashboard';
 import FoodManagement from '../pages/Admin/FoodManagement';
 import AddFood from '../pages/Admin/AddFood';
@@ -72,7 +73,14 @@ function App() {
                 <Route path="about" element={<About />} />
                 <Route path="food/:id" element={<FoodDetails />} />
                 <Route path="cart" element={<Cart />} />
-                <Route path="checkout" element={<Checkout />} />
+                <Route
+                  path="checkout"
+                  element={
+                    <RequireCompletedCustomer returnTo="/checkout">
+                      <Checkout />
+                    </RequireCompletedCustomer>
+                  }
+                />
                 <Route path="order-success/:id" element={<OrderSuccess />} />
                 <Route path="orders" element={<Orders />} />
                 <Route path="orders/:id" element={<OrderTracking />} />

@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation, Outlet } from 'react-router-dom';
 import { StoreProvider } from '../store/StoreContext';
 import { AdminAuthProvider } from '../store/AdminAuthContext';
+import { CustomerAuthProvider } from '../store/CustomerAuthContext';
 import Navbar from '../components/layout/Navbar/Navbar';
 import Home from '../pages/Home/Home';
 import Menu from '../pages/Restaurants/Menu';
@@ -12,6 +13,8 @@ import OrderSuccess from '../pages/Orders/OrderSuccess';
 import OrderTracking from '../pages/Orders/OrderTracking';
 import Orders from '../pages/Orders/OrdersPage';
 import Profile from '../pages/Profile/ProfilePage';
+import CustomerLoginPage from '../pages/Profile/CustomerLoginPage';
+import CompleteProfilePage from '../pages/Profile/CompleteProfilePage';
 import About from '../pages/About/About';
 import AdminLayout from '../components/layout/Sidebar/AdminLayout';
 import Dashboard from '../pages/Admin/Dashboard';
@@ -57,42 +60,49 @@ const ScrollToTop = () => {
 function App() {
   return (
     <StoreProvider>
-      <AdminAuthProvider>
-        <Router>
-          <ScrollToTop />
-          <Routes>
-            {/* Customer Routes */}
-            <Route path="/" element={<CustomerLayout />}>
-              <Route index element={<Home />} />
-              <Route path="menu" element={<Menu />} />
-              <Route path="about" element={<About />} />
-              <Route path="food/:id" element={<FoodDetails />} />
-              <Route path="cart" element={<Cart />} />
-              <Route path="checkout" element={<Checkout />} />
-              <Route path="order-success/:id" element={<OrderSuccess />} />
-              <Route path="orders" element={<Orders />} />
-              <Route path="orders/:id" element={<OrderTracking />} />
-              <Route path="profile" element={<Profile />} />
-            </Route>
-            
-            {/* Admin Routes */}
-            <Route path="/admin/login" element={<AdminLogin />} />
-            <Route path="/admin" element={<AdminLayout />}>
-              <Route index element={<Dashboard />} />
-              <Route path="foods" element={<FoodManagement />} />
-              <Route path="foods/add" element={<AddFood />} />
-              <Route path="foods/:id/edit" element={<EditFood />} />
-              <Route path="categories" element={<CategoriesManagement />} />
-              <Route path="stock" element={<StockManagement />} />
-              <Route path="orders" element={<OrdersManagement />} />
-              <Route path="customers" element={<CustomersManagement />} />
-              <Route path="locations" element={<LocationsManagement />} />
-              <Route path="delivery" element={<DeliveryPartnersManagement />} />
-              {/* Additional admin routes could go here */}
-            </Route>
-          </Routes>
-        </Router>
-      </AdminAuthProvider>
+      <CustomerAuthProvider>
+        <AdminAuthProvider>
+          <Router>
+            <ScrollToTop />
+            <Routes>
+              {/* Customer Routes */}
+              <Route path="/" element={<CustomerLayout />}>
+                <Route index element={<Home />} />
+                <Route path="menu" element={<Menu />} />
+                <Route path="about" element={<About />} />
+                <Route path="food/:id" element={<FoodDetails />} />
+                <Route path="cart" element={<Cart />} />
+                <Route path="checkout" element={<Checkout />} />
+                <Route path="order-success/:id" element={<OrderSuccess />} />
+                <Route path="orders" element={<Orders />} />
+                <Route path="orders/:id" element={<OrderTracking />} />
+                <Route path="profile" element={<Profile />} />
+                <Route path="profile/login" element={<CustomerLoginPage />} />
+                <Route
+                  path="profile/complete-profile"
+                  element={<CompleteProfilePage />}
+                />
+              </Route>
+              
+              {/* Admin Routes */}
+              <Route path="/admin/login" element={<AdminLogin />} />
+              <Route path="/admin" element={<AdminLayout />}>
+                <Route index element={<Dashboard />} />
+                <Route path="foods" element={<FoodManagement />} />
+                <Route path="foods/add" element={<AddFood />} />
+                <Route path="foods/:id/edit" element={<EditFood />} />
+                <Route path="categories" element={<CategoriesManagement />} />
+                <Route path="stock" element={<StockManagement />} />
+                <Route path="orders" element={<OrdersManagement />} />
+                <Route path="customers" element={<CustomersManagement />} />
+                <Route path="locations" element={<LocationsManagement />} />
+                <Route path="delivery" element={<DeliveryPartnersManagement />} />
+                {/* Additional admin routes could go here */}
+              </Route>
+            </Routes>
+          </Router>
+        </AdminAuthProvider>
+      </CustomerAuthProvider>
     </StoreProvider>
   );
 }

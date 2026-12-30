@@ -12,6 +12,10 @@ from backend.modules.auth.router import (
     CSRF_HEADER_NAME,
     router as admin_auth_router,
 )
+from backend.modules.categories.router import (
+    admin_router as admin_categories_router,
+    public_router as public_categories_router,
+)
 
 
 def _sanitize_validation_errors(
@@ -64,6 +68,8 @@ def create_app() -> FastAPI:
         )
 
     application.include_router(admin_auth_router)
+    application.include_router(admin_categories_router)
+    application.include_router(public_categories_router)
     return application
 
 

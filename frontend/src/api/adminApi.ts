@@ -220,10 +220,74 @@ export function verifyAdminSession(
   });
 }
 
+export interface AdminCategory {
+  id: string;
+  name: string;
+  display_order: number;
+  food_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminCategoryListResponse {
+  categories: AdminCategory[];
+  total: number;
+}
+
 export function logoutAdmin(): Promise<void> {
   return adminRequest<void>('/api/v1/admin/auth/logout', {
     method: 'POST',
     includeCsrfHeader: true,
     notifyUnauthorized: false,
   });
+}
+
+export function getAdminCategories(
+  signal?: AbortSignal
+): Promise<AdminCategoryListResponse> {
+  return adminRequest<AdminCategoryListResponse>('/api/v1/admin/categories', {
+    method: 'GET',
+    signal,
+  });
+}
+
+export function createAdminCategory(name: string): Promise<AdminCategory> {
+  return adminRequest<AdminCategory>('/api/v1/admin/categories', {
+    method: 'POST',
+    body: { name },
+  });
+}
+
+export function updateAdminCategory(
+  categoryId: string,
+  name: string
+): Promise<AdminCategory> {
+  return adminRequest<AdminCategory>(
+    `/api/v1/admin/categories/${encodeURIComponent(categoryId)}`,
+    {
+      method: 'PATCH',
+      body: { name },
+    }
+  );
+}
+
+export function deleteAdminCategory(categoryId: string): Promise<void> {
+  return adminRequest<void>(
+    `/api/v1/admin/categories/${encodeURIComponent(categoryId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export function reorderAdminCategories(
+  categoryIds: string[]
+): Promise<AdminCategoryListResponse> {
+  return adminRequest<AdminCategoryListResponse>(
+    '/api/v1/admin/categories/reorder',
+    {
+      method: 'PATCH',
+      body: { category_ids: categoryIds },
+    }
+  );
 }

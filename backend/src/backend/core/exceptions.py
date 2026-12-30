@@ -43,3 +43,39 @@ class DuplicateAdminUsernameError(Exception):
         self, message: str = "An administrator with this username already exists."
     ) -> None:
         super().__init__(message)
+
+
+class CategoryNotFoundError(Exception):
+    """Raised when a requested food category does not exist."""
+
+    def __init__(self, message: str = "Category not found.") -> None:
+        super().__init__(message)
+
+
+class DuplicateCategoryNameError(Exception):
+    """Raised when creating or renaming a category to an existing name."""
+
+    def __init__(
+        self, message: str = "A category with this name already exists."
+    ) -> None:
+        super().__init__(message)
+
+
+class CategoryInUseError(Exception):
+    """Raised when attempting to delete a category referenced by food items."""
+
+    def __init__(
+        self,
+        message: str = "Cannot delete category because food items are still assigned to it.",
+    ) -> None:
+        super().__init__(message)
+
+
+class InvalidCategoryReorderError(Exception):
+    """Raised when a category reorder payload has missing, duplicate, or unknown IDs."""
+
+    def __init__(
+        self,
+        message: str = "Category reorder request must include every existing category ID exactly once.",
+    ) -> None:
+        super().__init__(message)

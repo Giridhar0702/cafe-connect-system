@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -8,7 +8,10 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
-import { CustomerAuthError } from '../../api/customerAuthApi.ts';
+import {
+  CustomerApiError,
+  getCustomerOtpStatus,
+} from '../../api/customerAuthApi.ts';
 import { useCustomerAuth } from '../../store/customerAuthStore.ts';
 import {
   formatIndianMobileWithCode,
@@ -21,38 +24,47 @@ import {
 type EmptySixTuple = [string, string, string, string, string, string];
 
 const INITIAL_OTP_DIGITS: EmptySixTuple = ['', '', '', '', '', ''];
+const OTP_STATUS_POLL_INTERVAL_MS = 3000;
+const OTP_STATUS_MAX_POLL_DURATION_MS = 30000;
 
-const IS_DEV_MODE =
-  (import.meta as ImportMeta & { env?: { DEV?: boolean; PROD?: boolean } }).env
-    ?.DEV === true &&
-  (import.meta as ImportMeta & { env?: { DEV?: boolean; PROD?: boolean } }).env
-    ?.PROD !== true;
-
-function extractErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof CustomerAuthError) {
-    return err.message;
-  }
-  if (err instanceof Error && err.message) {
-    return err.message;
+function mapLoginErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof CustomerApiError) {
+    if (err.isNetworkError) {
+      return 'Unable to reach the authentication server. Please check your connection and try again.';
+    }
+    if (err.status === 429) {
+      if (err.retryAfterSeconds) {
+        return `${err.detail} Try again in ${err.retryAfterSeconds}s.`;
+      }
+      return err.detail || 'Too many requests. Please wait a moment and try again.';
+    }
+    if (err.status === 503) {
+      return 'OTP service is temporarily unavailable. Please try again later.';
+    }
+    return err.detail || fallback;
   }
   return fallback;
+}
+
+function formatDeliveryChannel(channel: 'sms' | 'whatsapp' | null): string {
+  if (channel === 'whatsapp') return ' via WhatsApp';
+  if (channel === 'sms') return ' via SMS';
+  return '';
 }
 
 const CustomerLoginPage: React.FC = () => {
   const navigate = useNavigate();
   const {
-    authStage,
-    isAuthenticated,
-    pendingMobile,
-    isBusy,
-    setPendingMobile,
-    changeMobileNumber,
-    requestOtp,
-    resendOtp,
+    status,
+    pendingChallenge,
+    sendOtp,
     verifyOtp,
+    clearPendingChallenge,
   } = useCustomerAuth();
 
-  const [mobileInput, setMobileInput] = useState<string>(pendingMobile);
+  const [mobileInput, setMobileInput] = useState<string>(
+    pendingChallenge?.mobileNumber ?? ''
+  );
   const [mobileTouched, setMobileTouched] = useState<boolean>(false);
   const [nonNumericHint, setNonNumericHint] = useState<boolean>(false);
 
@@ -60,6 +72,7 @@ const CustomerLoginPage: React.FC = () => {
     useState<EmptySixTuple>(INITIAL_OTP_DIGITS);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [statusNotice, setStatusNotice] = useState<string>('');
+  const [resendCooldownSeconds, setResendCooldownSeconds] = useState<number>(0);
   const [activeAction, setActiveAction] = useState<
     'send' | 'verify' | 'resend' | null
   >(null);
@@ -74,16 +87,131 @@ const CustomerLoginPage: React.FC = () => {
     null,
     null,
   ]);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const pollTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  if (isAuthenticated) {
+  const stopStatusPolling = useCallback(() => {
+    if (pollTimeoutRef.current !== null) {
+      clearTimeout(pollTimeoutRef.current);
+      pollTimeoutRef.current = null;
+    }
+    if (pollAbortRef.current) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+  }, []);
+
+  // Countdown timer for Resend OTP cooldown.
+  useEffect(() => {
+    if (resendCooldownSeconds <= 0) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      setResendCooldownSeconds((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [resendCooldownSeconds]);
+
+  // Bounded delivery status polling (every 3s for up to 30s) tied to active challengeId.
+  useEffect(() => {
+    if (!pendingChallenge) {
+      stopStatusPolling();
+      return;
+    }
+
+    const { challengeId, mobileNumber, expiresAt } = pendingChallenge;
+    const formattedPhone = formatIndianMobileWithCode(mobileNumber);
+    const expiresAtMs = Date.parse(expiresAt);
+    const startedAtMs = Date.now();
+    let cancelled = false;
+
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+
+    const scheduleNextPoll = () => {
+      if (cancelled) return;
+      const elapsed = Date.now() - startedAtMs;
+      if (elapsed >= OTP_STATUS_MAX_POLL_DURATION_MS) {
+        return;
+      }
+      if (Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
+        return;
+      }
+      pollTimeoutRef.current = setTimeout(() => {
+        void pollOnce();
+      }, OTP_STATUS_POLL_INTERVAL_MS);
+    };
+
+    const pollOnce = async () => {
+      if (cancelled) return;
+      if (Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
+        return;
+      }
+
+      try {
+        const result = await getCustomerOtpStatus(
+          challengeId,
+          controller.signal
+        );
+        if (cancelled) return;
+
+        if (result.delivery_status === 'delivered') {
+          setStatusNotice(
+            `OTP delivered${formatDeliveryChannel(result.delivery_channel)} to ${formattedPhone}`
+          );
+          return;
+        }
+
+        if (result.delivery_status === 'failed') {
+          setStatusNotice(
+            `OTP delivery failed for ${formattedPhone}. Please try resending the OTP.`
+          );
+          return;
+        }
+
+        scheduleNextPoll();
+      } catch {
+        // Silently stop polling on errors; never block entering an already-received OTP.
+      }
+    };
+
+    scheduleNextPoll();
+
+    return () => {
+      cancelled = true;
+      stopStatusPolling();
+    };
+  }, [pendingChallenge, stopStatusPolling]);
+
+  if (status === 'checking') {
+    return (
+      <div className="min-h-screen bg-gray-50 py-12 pb-24 md:pb-12">
+        <div className="max-w-md mx-auto px-4 sm:px-6">
+          <div className="bg-white rounded-3xl shadow-sm p-8 border border-gray-100 min-h-[280px] flex items-center justify-center">
+            <p className="text-sm font-medium text-gray-500">
+              Checking your session...
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'authenticated') {
     return <Navigate to="/profile" replace />;
   }
 
-  const isOtpSectionVisible =
-    authStage === 'otp_requested' || authStage === 'verifying_otp';
+  if (status === 'profile_incomplete') {
+    return <Navigate to="/profile/complete-profile" replace />;
+  }
 
+  const isOtpSectionVisible = pendingChallenge !== null;
   const currentMobile = isOtpSectionVisible
-    ? pendingMobile || mobileInput
+    ? pendingChallenge.mobileNumber
     : mobileInput;
 
   const mobileValidationError = getMobileValidationError(currentMobile);
@@ -91,12 +219,14 @@ const CustomerLoginPage: React.FC = () => {
   const showInlineMobileError =
     !isOtpSectionVisible &&
     !errorMessage &&
-    ((mobileTouched && currentMobile.length > 0 && mobileValidationError !== null) ||
+    ((mobileTouched &&
+      currentMobile.length > 0 &&
+      mobileValidationError !== null) ||
       (currentMobile.length === 10 && mobileValidationError !== null));
 
   const otpCode = otpDigits.join('');
   const isOtpComplete = isValidOtpCode(otpCode);
-  const isControlsDisabled = isBusy || activeAction !== null;
+  const isControlsDisabled = activeAction !== null;
 
   const focusOtpBox = (index: number) => {
     const clamped = Math.max(0, Math.min(5, index));
@@ -105,13 +235,16 @@ const CustomerLoginPage: React.FC = () => {
 
   const handleMobileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
-    const strippedFormatting = raw.trim().replace(/^\+91/, '').replace(/[\s-]+/g, '');
-    const hadInvalidChars = strippedFormatting.length > 0 && /\D/.test(strippedFormatting);
+    const strippedFormatting = raw
+      .trim()
+      .replace(/^\+91/, '')
+      .replace(/[\s-]+/g, '');
+    const hadInvalidChars =
+      strippedFormatting.length > 0 && /\D/.test(strippedFormatting);
     setNonNumericHint(hadInvalidChars);
 
     const sanitized = sanitizeMobileInputDigits(raw);
     setMobileInput(sanitized);
-    setPendingMobile(sanitized);
     if (errorMessage) {
       setErrorMessage('');
     }
@@ -123,7 +256,6 @@ const CustomerLoginPage: React.FC = () => {
     const sanitized = sanitizeMobileInputDigits(pasted);
     setNonNumericHint(sanitized.length === 0 && pasted.trim().length > 0);
     setMobileInput(sanitized);
-    setPendingMobile(sanitized);
     setMobileTouched(true);
     if (errorMessage) {
       setErrorMessage('');
@@ -153,18 +285,25 @@ const CustomerLoginPage: React.FC = () => {
     setStatusNotice('');
 
     try {
-      const result = await requestOtp(currentMobile);
-      setMobileInput(result.mobileNumber);
+      const result = await sendOtp(currentMobile);
       setOtpDigits(INITIAL_OTP_DIGITS);
+      setResendCooldownSeconds(Math.max(0, result.resend_after_seconds));
       setStatusNotice(
-        `OTP sent to ${formatIndianMobileWithCode(result.mobileNumber)}`
+        `OTP requested for ${formatIndianMobileWithCode(currentMobile)}. Waiting for delivery confirmation...`
       );
       setTimeout(() => {
         focusOtpBox(0);
       }, 0);
     } catch (err) {
+      if (
+        err instanceof CustomerApiError &&
+        err.status === 429 &&
+        err.retryAfterSeconds
+      ) {
+        setResendCooldownSeconds(err.retryAfterSeconds);
+      }
       setErrorMessage(
-        extractErrorMessage(
+        mapLoginErrorMessage(
           err,
           'Unable to send OTP right now. Please try again.'
         )
@@ -179,12 +318,14 @@ const CustomerLoginPage: React.FC = () => {
     if (submitLockRef.current || isControlsDisabled) {
       return;
     }
-    const preserved = pendingMobile || mobileInput;
+    stopStatusPolling();
+    const preserved = pendingChallenge?.mobileNumber ?? mobileInput;
     setMobileInput(preserved);
     setOtpDigits(INITIAL_OTP_DIGITS);
+    setResendCooldownSeconds(0);
     setErrorMessage('');
     setStatusNotice('');
-    changeMobileNumber();
+    clearPendingChallenge();
     setTimeout(() => {
       mobileInputRef.current?.focus();
     }, 0);
@@ -196,7 +337,6 @@ const CustomerLoginPage: React.FC = () => {
       return;
     }
 
-    // When pasting or autofilling a full 6-digit code into any box, fill all 6 slots cleanly.
     const targetStart = cleanDigits.length === 6 ? 0 : startIndex;
     const next = [...otpDigits] as EmptySixTuple;
     let lastFilled = targetStart;
@@ -272,7 +412,7 @@ const CustomerLoginPage: React.FC = () => {
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitLockRef.current || isControlsDisabled) {
+    if (submitLockRef.current || isControlsDisabled || !pendingChallenge) {
       return;
     }
 
@@ -284,18 +424,19 @@ const CustomerLoginPage: React.FC = () => {
     submitLockRef.current = true;
     setActiveAction('verify');
     setErrorMessage('');
-    setStatusNotice('');
 
     try {
-      const result = await verifyOtp(otpCode);
-      if (result.status === 'profile_completion_required') {
-        navigate('/profile/complete-profile', { replace: true });
-      } else {
+      const result = await verifyOtp(pendingChallenge.challengeId, otpCode);
+      stopStatusPolling();
+      setOtpDigits(INITIAL_OTP_DIGITS);
+      if (result.profile_completed) {
         navigate('/profile', { replace: true });
+      } else {
+        navigate('/profile/complete-profile', { replace: true });
       }
     } catch (err) {
       setErrorMessage(
-        extractErrorMessage(
+        mapLoginErrorMessage(
           err,
           'OTP verification failed. Please check the code and try again.'
         )
@@ -307,7 +448,12 @@ const CustomerLoginPage: React.FC = () => {
   };
 
   const handleResendOtp = async () => {
-    if (submitLockRef.current || isControlsDisabled) {
+    if (
+      submitLockRef.current ||
+      isControlsDisabled ||
+      !pendingChallenge ||
+      resendCooldownSeconds > 0
+    ) {
       return;
     }
 
@@ -317,19 +463,27 @@ const CustomerLoginPage: React.FC = () => {
     setStatusNotice('');
 
     try {
-      const result = await resendOtp();
+      const result = await sendOtp(pendingChallenge.mobileNumber);
       setOtpDigits(INITIAL_OTP_DIGITS);
+      setResendCooldownSeconds(Math.max(0, result.resend_after_seconds));
       setStatusNotice(
-        `A new OTP has been sent to ${formatIndianMobileWithCode(
-          result.mobileNumber
-        )}`
+        `A new OTP was requested for ${formatIndianMobileWithCode(
+          pendingChallenge.mobileNumber
+        )}. Waiting for delivery confirmation...`
       );
       setTimeout(() => {
         focusOtpBox(0);
       }, 0);
     } catch (err) {
+      if (
+        err instanceof CustomerApiError &&
+        err.status === 429 &&
+        err.retryAfterSeconds
+      ) {
+        setResendCooldownSeconds(err.retryAfterSeconds);
+      }
       setErrorMessage(
-        extractErrorMessage(
+        mapLoginErrorMessage(
           err,
           'Unable to resend OTP right now. Please try again.'
         )
@@ -508,12 +662,6 @@ const CustomerLoginPage: React.FC = () => {
                     />
                   ))}
                 </div>
-
-                {IS_DEV_MODE && (
-                  <p className="mt-2.5 text-xs text-gray-500 text-center">
-                    Development demo OTP: <span className="font-bold text-gray-700">123456</span>
-                  </p>
-                )}
               </div>
 
               <button
@@ -527,8 +675,10 @@ const CustomerLoginPage: React.FC = () => {
               <div className="text-center pt-1">
                 <button
                   type="button"
-                  onClick={handleResendOtp}
-                  disabled={isControlsDisabled}
+                  onClick={() => {
+                    void handleResendOtp();
+                  }}
+                  disabled={isControlsDisabled || resendCooldownSeconds > 0}
                   className="inline-flex items-center text-sm font-semibold text-primary-600 hover:text-primary-700 transition disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <RefreshCw
@@ -536,7 +686,11 @@ const CustomerLoginPage: React.FC = () => {
                       activeAction === 'resend' ? 'animate-spin' : ''
                     }`}
                   />
-                  {activeAction === 'resend' ? 'Resending OTP...' : 'Resend OTP'}
+                  {activeAction === 'resend'
+                    ? 'Resending OTP...'
+                    : resendCooldownSeconds > 0
+                      ? `Resend OTP in ${resendCooldownSeconds}s`
+                      : 'Resend OTP'}
                 </button>
               </div>
             </form>

@@ -1,22 +1,39 @@
 import React, { useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, UserCheck } from 'lucide-react';
-import { CustomerAuthError } from '../../api/customerAuthApi.ts';
+import { AlertCircle, CheckCircle2, RefreshCw, UserCheck } from 'lucide-react';
+import { CustomerApiError } from '../../api/customerAuthApi.ts';
 import { useCustomerAuth } from '../../store/customerAuthStore.ts';
 import {
   MAX_CUSTOMER_NAME_LENGTH,
   formatIndianMobileWithCode,
   getCustomerNameValidationError,
+  normalizeCustomerName,
 } from '../../utils/customerAuthValidation.ts';
+
+function mapCompleteProfileErrorMessage(err: unknown): string {
+  if (err instanceof CustomerApiError) {
+    if (err.isNetworkError) {
+      return 'Unable to reach the server. Please check your connection and try again.';
+    }
+    if (err.status === 401) {
+      return 'Your verification session has expired. Please log in again.';
+    }
+    if (err.status === 503) {
+      return 'Authentication service is temporarily unavailable. Please try again.';
+    }
+    return err.detail || 'Unable to save your profile right now. Please try again.';
+  }
+  return 'Unable to save your profile right now. Please try again.';
+}
 
 const CompleteProfilePage: React.FC = () => {
   const navigate = useNavigate();
   const {
-    authStage,
-    isAuthenticated,
-    pendingMobile,
-    isBusy,
+    status,
+    customer,
+    serviceError,
     completeProfile,
+    refreshSession,
   } = useCustomerAuth();
 
   const [fullName, setFullName] = useState<string>('');
@@ -25,12 +42,58 @@ const CompleteProfilePage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const submitLockRef = useRef<boolean>(false);
 
-  if (isAuthenticated) {
+  // Wait for `/me` session check so refreshing during onboarding restores verified state.
+  if (status === 'checking') {
+    return (
+      <div className="min-h-screen bg-gray-50 py-12 pb-24 md:pb-12">
+        <div className="max-w-md mx-auto px-4 sm:px-6">
+          <div className="bg-white rounded-3xl shadow-sm p-8 border border-gray-100 min-h-[280px] flex items-center justify-center">
+            <p className="text-sm font-medium text-gray-500">
+              Checking your session...
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'unavailable') {
+    return (
+      <div className="min-h-screen bg-gray-50 py-12 pb-24 md:pb-12">
+        <div className="max-w-md mx-auto px-4 sm:px-6">
+          <div className="bg-white rounded-3xl shadow-sm p-8 border border-gray-100 flex flex-col items-center justify-center text-center">
+            <div
+              role="alert"
+              className="mb-6 p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-start text-sm text-left"
+            >
+              <AlertCircle className="w-5 h-5 mr-2.5 shrink-0 text-red-600 mt-0.5" />
+              <span className="font-medium">
+                {serviceError ??
+                  'Authentication service is temporarily unavailable. Please try again.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void refreshSession({ silent: false });
+              }}
+              className="inline-flex items-center justify-center px-6 py-3 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 transition shadow-md"
+            >
+              <RefreshCw className="w-4 h-4 mr-2" />
+              Retry
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'authenticated') {
     return <Navigate to="/profile" replace />;
   }
 
-  // Prevent direct access before simulated OTP verification succeeds.
-  if (authStage !== 'profile_completion_required' || !pendingMobile) {
+  // Block direct access without a verified incomplete session.
+  if (status !== 'profile_incomplete' || !customer) {
     return <Navigate to="/profile/login" replace />;
   }
 
@@ -40,11 +103,10 @@ const CompleteProfilePage: React.FC = () => {
   const showInlineNameError =
     !errorMessage &&
     (isWhitespaceOnly || (nameTouched && nameValidationError !== null));
-  const isDisabled = isBusy || isSubmitting;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitLockRef.current || isDisabled) {
+    if (submitLockRef.current || isSubmitting) {
       return;
     }
 
@@ -59,14 +121,19 @@ const CompleteProfilePage: React.FC = () => {
     setErrorMessage('');
 
     try {
-      await completeProfile(fullName);
+      await completeProfile(normalizeCustomerName(fullName));
       navigate('/profile', { replace: true });
     } catch (err) {
-      if (err instanceof CustomerAuthError) {
-        setErrorMessage(err.message);
-      } else {
-        setErrorMessage('Unable to save your profile right now. Please try again.');
+      if (err instanceof CustomerApiError && err.status === 409) {
+        await refreshSession({ silent: true });
+        navigate('/profile', { replace: true });
+        return;
       }
+      if (err instanceof CustomerApiError && err.status === 401) {
+        navigate('/profile/login', { replace: true });
+        return;
+      }
+      setErrorMessage(mapCompleteProfileErrorMessage(err));
     } finally {
       submitLockRef.current = false;
       setIsSubmitting(false);
@@ -121,7 +188,7 @@ const CompleteProfilePage: React.FC = () => {
                   }
                 }}
                 onBlur={() => setNameTouched(true)}
-                disabled={isDisabled}
+                disabled={isSubmitting}
                 placeholder="Enter your full name"
                 aria-invalid={showInlineNameError ? 'true' : 'false'}
                 className={`w-full p-3 border rounded-xl text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 transition disabled:bg-gray-50 disabled:text-gray-500 ${
@@ -156,7 +223,7 @@ const CompleteProfilePage: React.FC = () => {
                 id="verified-mobile-number"
                 name="verifiedMobile"
                 type="tel"
-                value={formatIndianMobileWithCode(pendingMobile)}
+                value={formatIndianMobileWithCode(customer.mobile_number)}
                 readOnly
                 aria-readonly="true"
                 tabIndex={-1}
@@ -166,7 +233,7 @@ const CompleteProfilePage: React.FC = () => {
 
             <button
               type="submit"
-              disabled={nameValidationError !== null || isDisabled}
+              disabled={nameValidationError !== null || isSubmitting}
               className="w-full py-3.5 px-6 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 transition shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {isSubmitting ? 'Saving...' : 'Continue'}

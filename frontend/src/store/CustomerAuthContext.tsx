@@ -1,250 +1,295 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CustomerAuthError,
-  customerAuthApi,
-  type CustomerAuthService,
-  type CustomerProfile,
-  type RequestOtpResult,
-  type VerifyOtpResult,
+  CustomerApiError,
+  completeCustomerProfile,
+  getCustomerSession,
+  logoutCustomer,
+  registerCustomerUnauthorizedHandler,
+  sendCustomerOtp,
+  updateCustomerProfile,
+  verifyCustomerOtp,
+  type CustomerProfileDetail,
+  type CustomerProfileResponse,
+  type SendCustomerOtpResponse,
+  type VerifyCustomerOtpResponse,
 } from '../api/customerAuthApi.ts';
-import { sanitizeMobileInputDigits } from '../utils/customerAuthValidation.ts';
 import {
   CustomerAuthContext,
-  type CustomerAuthStage,
+  type CustomerAuthStatus,
+  type PendingOtpChallenge,
 } from './customerAuthStore.ts';
 
-export interface CustomerAuthProviderProps {
-  children: React.ReactNode;
-  /** Optional service injection for isolated automated tests. */
-  service?: CustomerAuthService;
+function formatServiceUnavailableMessage(err: unknown): string {
+  if (err instanceof CustomerApiError && err.isNetworkError) {
+    return 'Unable to reach the authentication server. Please verify that the backend is running and try again.';
+  }
+  return 'Authentication service is temporarily unavailable. Please try again.';
 }
 
-export const CustomerAuthProvider: React.FC<CustomerAuthProviderProps> = ({
+export const CustomerAuthProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
-  service = customerAuthApi,
 }) => {
-  const [authStage, setAuthStage] =
-    useState<CustomerAuthStage>('unauthenticated');
-  const [customer, setCustomer] = useState<CustomerProfile | null>(null);
-  const [pendingMobile, setPendingMobileState] = useState<string>('');
-  const [verificationToken, setVerificationToken] = useState<string | null>(
-    null
-  );
-  const [isBusy, setIsBusy] = useState<boolean>(false);
+  const [status, setStatus] = useState<CustomerAuthStatus>('checking');
+  const [customer, setCustomer] = useState<CustomerProfileDetail | null>(null);
+  const [serviceError, setServiceError] = useState<string | null>(null);
+  const [pendingChallenge, setPendingChallenge] =
+    useState<PendingOtpChallenge | null>(null);
 
-  // Synchronous lock to prevent duplicate submissions within the same render tick.
-  const inFlightRef = useRef<boolean>(false);
+  // Monotonic generation counter and abort controller prevent stale `/me` responses
+  // from overwriting newer authentication state transitions.
+  const authGenerationRef = useRef<number>(0);
+  const activeCheckControllerRef = useRef<AbortController | null>(null);
 
-  const setPendingMobile = useCallback((mobileDigits: string) => {
-    setPendingMobileState(sanitizeMobileInputDigits(mobileDigits));
-  }, []);
-
-  const beginLogin = useCallback(() => {
-    setAuthStage((prev) =>
-      prev === 'authenticated' ? 'authenticated' : 'entering_mobile'
-    );
-    setVerificationToken(null);
-  }, []);
-
-  const changeMobileNumber = useCallback(() => {
-    if (inFlightRef.current) return;
-    setVerificationToken(null);
-    setAuthStage((prev) =>
-      prev === 'authenticated' ? 'authenticated' : 'entering_mobile'
-    );
-  }, []);
-
-  const requestOtp = useCallback(
-    async (mobileInput: string): Promise<RequestOtpResult> => {
-      if (inFlightRef.current) {
-        throw new CustomerAuthError(
-          'INVALID_MOBILE',
-          'A request is already in progress. Please wait.'
-        );
-      }
-
-      inFlightRef.current = true;
-      setIsBusy(true);
-
-      try {
-        const result = await service.requestOtp(mobileInput);
-        setPendingMobileState(result.mobileNumber);
-        setVerificationToken(null);
-        setAuthStage('otp_requested');
-        return result;
-      } finally {
-        inFlightRef.current = false;
-        setIsBusy(false);
-      }
-    },
-    [service]
-  );
-
-  const resendOtp = useCallback(async (): Promise<RequestOtpResult> => {
-    if (!pendingMobile) {
-      throw new CustomerAuthError(
-        'OTP_NOT_REQUESTED',
-        'Please enter your mobile number first.'
-      );
+  const abortActiveCheck = useCallback(() => {
+    if (activeCheckControllerRef.current) {
+      activeCheckControllerRef.current.abort();
+      activeCheckControllerRef.current = null;
     }
-    return requestOtp(pendingMobile);
-  }, [pendingMobile, requestOtp]);
+  }, []);
 
-  const verifyOtp = useCallback(
-    async (otpInput: string): Promise<VerifyOtpResult> => {
-      if (inFlightRef.current) {
-        throw new CustomerAuthError(
-          'INVALID_OTP',
-          'Verification is already in progress. Please wait.'
-        );
+  const applySessionDetail = useCallback((detail: CustomerProfileDetail) => {
+    setCustomer(detail);
+    setServiceError(null);
+    setStatus(
+      detail.profile_completed ? 'authenticated' : 'profile_incomplete'
+    );
+  }, []);
+
+  const clearPendingChallenge = useCallback(() => {
+    setPendingChallenge(null);
+  }, []);
+
+  const invalidateSession = useCallback(() => {
+    abortActiveCheck();
+    authGenerationRef.current += 1;
+    setCustomer(null);
+    setPendingChallenge(null);
+    setServiceError(null);
+    setStatus('unauthenticated');
+  }, [abortActiveCheck]);
+
+  const checkSession = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = options?.silent ?? false;
+
+      abortActiveCheck();
+      const controller = new AbortController();
+      activeCheckControllerRef.current = controller;
+      const requestGeneration = authGenerationRef.current;
+
+      if (!silent) {
+        setStatus('checking');
+        setServiceError(null);
       }
-
-      if (!pendingMobile) {
-        throw new CustomerAuthError(
-          'OTP_NOT_REQUESTED',
-          'Please request an OTP first.'
-        );
-      }
-
-      inFlightRef.current = true;
-      setIsBusy(true);
-      setAuthStage('verifying_otp');
 
       try {
-        const result = await service.verifyOtp(pendingMobile, otpInput);
-
-        if (result.status === 'authenticated') {
-          setCustomer(result.customer);
-          setVerificationToken(null);
-          setPendingMobileState('');
-          setAuthStage('authenticated');
-        } else {
-          setPendingMobileState(result.mobileNumber);
-          setVerificationToken(result.verificationToken);
-          setAuthStage('profile_completion_required');
+        const data = await getCustomerSession(controller.signal);
+        if (requestGeneration !== authGenerationRef.current) {
+          return;
+        }
+        applySessionDetail(data.customer);
+      } catch (err) {
+        if (
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          requestGeneration !== authGenerationRef.current
+        ) {
+          return;
         }
 
-        return result;
-      } catch (err) {
-        // Restore otp_requested stage while preserving pendingMobile so user can retry.
-        setAuthStage('otp_requested');
-        throw err;
+        if (err instanceof CustomerApiError && err.status === 401) {
+          setCustomer(null);
+          setServiceError(null);
+          setStatus('unauthenticated');
+          return;
+        }
+
+        if (silent) {
+          // Do not treat temporary backend/network failures as logout during background checks.
+          return;
+        }
+
+        setCustomer(null);
+        setServiceError(formatServiceUnavailableMessage(err));
+        setStatus('unavailable');
       } finally {
-        inFlightRef.current = false;
-        setIsBusy(false);
+        if (activeCheckControllerRef.current === controller) {
+          activeCheckControllerRef.current = null;
+        }
       }
     },
-    [pendingMobile, service]
+    [abortActiveCheck, applySessionDetail]
+  );
+
+  // Register customer-only global 401 handler for protected customer API calls.
+  useEffect(() => {
+    registerCustomerUnauthorizedHandler(invalidateSession);
+    return () => {
+      registerCustomerUnauthorizedHandler(null);
+    };
+  }, [invalidateSession]);
+
+  // Restore customer session from HttpOnly cookie on initial mount / page refresh.
+  useEffect(() => {
+    void checkSession({ silent: false });
+    return () => {
+      abortActiveCheck();
+    };
+  }, [abortActiveCheck, checkSession]);
+
+  // Silently revalidate active sessions when returning focus to the browser tab.
+  useEffect(() => {
+    if (status !== 'authenticated' && status !== 'profile_incomplete') {
+      return;
+    }
+
+    const handleFocus = () => {
+      void checkSession({ silent: true });
+    };
+
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [checkSession, status]);
+
+  const sendOtp = useCallback(
+    async (mobileNumber: string): Promise<SendCustomerOtpResponse> => {
+      const response = await sendCustomerOtp(mobileNumber);
+      setPendingChallenge({
+        challengeId: response.challenge_id,
+        mobileNumber,
+        expiresAt: response.expires_at,
+        resendAfterSeconds: response.resend_after_seconds,
+      });
+      return response;
+    },
+    []
+  );
+
+  const verifyOtp = useCallback(
+    async (
+      challengeId: string,
+      code: string
+    ): Promise<VerifyCustomerOtpResponse> => {
+      const response = await verifyCustomerOtp(challengeId, code);
+
+      abortActiveCheck();
+      authGenerationRef.current += 1;
+
+      setPendingChallenge(null);
+      setServiceError(null);
+      setCustomer({
+        id: response.customer.id,
+        mobile_number: response.customer.mobile_number,
+        full_name: response.customer.full_name,
+        phone_verified: true,
+        phone_verified_at: null,
+        profile_completed: response.profile_completed,
+      });
+      setStatus(
+        response.profile_completed ? 'authenticated' : 'profile_incomplete'
+      );
+
+      // Silently fetch `/me` to populate `phone_verified_at` without blocking navigation.
+      void checkSession({ silent: true });
+      return response;
+    },
+    [abortActiveCheck, checkSession]
   );
 
   const completeProfile = useCallback(
-    async (fullNameInput: string): Promise<CustomerProfile> => {
-      if (authStage !== 'profile_completion_required' || !verificationToken) {
-        throw new CustomerAuthError(
-          'VERIFICATION_REQUIRED',
-          'Mobile OTP verification is required before completing your profile.',
-          403
-        );
-      }
+    async (fullName: string): Promise<CustomerProfileResponse> => {
+      const response = await completeCustomerProfile(fullName);
 
-      if (inFlightRef.current) {
-        throw new CustomerAuthError(
-          'INVALID_NAME',
-          'Profile submission is already in progress. Please wait.'
-        );
-      }
+      abortActiveCheck();
+      authGenerationRef.current += 1;
 
-      inFlightRef.current = true;
-      setIsBusy(true);
+      setServiceError(null);
+      setCustomer((prev) => ({
+        id: response.customer.id,
+        mobile_number: response.customer.mobile_number,
+        full_name: response.customer.full_name,
+        phone_verified: true,
+        phone_verified_at: prev?.phone_verified_at ?? null,
+        profile_completed: response.profile_completed,
+      }));
+      setStatus(
+        response.profile_completed ? 'authenticated' : 'profile_incomplete'
+      );
 
-      try {
-        const createdProfile = await service.completeProfile(
-          verificationToken,
-          fullNameInput
-        );
-        setCustomer(createdProfile);
-        setVerificationToken(null);
-        setPendingMobileState('');
-        setAuthStage('authenticated');
-        return createdProfile;
-      } finally {
-        inFlightRef.current = false;
-        setIsBusy(false);
-      }
+      // Silently refresh session metadata after cookie rotation.
+      void checkSession({ silent: true });
+      return response;
     },
-    [authStage, service, verificationToken]
+    [abortActiveCheck, checkSession]
   );
 
-  const updateCustomerName = useCallback(
-    async (fullNameInput: string): Promise<CustomerProfile> => {
-      if (authStage !== 'authenticated' || !customer) {
-        throw new CustomerAuthError(
-          'UNAUTHORIZED',
-          'Please log in to update your profile.',
-          401
-        );
-      }
+  const updateProfile = useCallback(
+    async (fullName: string): Promise<CustomerProfileResponse> => {
+      const response = await updateCustomerProfile(fullName);
 
-      if (inFlightRef.current) {
-        throw new CustomerAuthError(
-          'INVALID_NAME',
-          'Profile update is already in progress. Please wait.'
-        );
-      }
+      abortActiveCheck();
+      authGenerationRef.current += 1;
 
-      inFlightRef.current = true;
-      setIsBusy(true);
+      setCustomer((prev) =>
+        prev
+          ? {
+              ...prev,
+              full_name: response.customer.full_name,
+              profile_completed: response.profile_completed,
+            }
+          : {
+              id: response.customer.id,
+              mobile_number: response.customer.mobile_number,
+              full_name: response.customer.full_name,
+              phone_verified: true,
+              phone_verified_at: null,
+              profile_completed: response.profile_completed,
+            }
+      );
 
-      try {
-        const updatedProfile = await service.updateProfileName(
-          customer.normalizedMobile,
-          fullNameInput
-        );
-        setCustomer(updatedProfile);
-        return updatedProfile;
-      } finally {
-        inFlightRef.current = false;
-        setIsBusy(false);
-      }
+      return response;
     },
-    [authStage, customer, service]
+    [abortActiveCheck]
   );
 
   const logout = useCallback(async (): Promise<void> => {
-    inFlightRef.current = true;
-    setIsBusy(true);
+    // Only clear customer identity after the backend confirms revocation (HTTP 204).
+    await logoutCustomer();
 
-    try {
-      await service.logout();
-    } catch {
-      // Even if a service error occurs in non-dev mode, clear local customer state safely.
-    } finally {
-      setCustomer(null);
-      setPendingMobileState('');
-      setVerificationToken(null);
-      setAuthStage('unauthenticated');
-      inFlightRef.current = false;
-      setIsBusy(false);
-    }
-  }, [service]);
+    abortActiveCheck();
+    authGenerationRef.current += 1;
+    setCustomer(null);
+    setPendingChallenge(null);
+    setServiceError(null);
+    setStatus('unauthenticated');
+  }, [abortActiveCheck]);
+
+  const refreshSession = useCallback(
+    async (options?: { silent?: boolean }): Promise<void> => {
+      await checkSession(options);
+    },
+    [checkSession]
+  );
 
   return (
     <CustomerAuthContext.Provider
       value={{
-        authStage,
-        isAuthenticated: authStage === 'authenticated' && customer !== null,
+        status,
         customer,
-        pendingMobile,
-        isBusy,
-        beginLogin,
-        setPendingMobile,
-        changeMobileNumber,
-        requestOtp,
-        resendOtp,
+        serviceError,
+        pendingChallenge,
+        isAuthenticated: status === 'authenticated' && customer !== null,
+        isProfileIncomplete:
+          status === 'profile_incomplete' && customer !== null,
+        sendOtp,
         verifyOtp,
         completeProfile,
-        updateCustomerName,
+        updateProfile,
+        refreshSession,
         logout,
+        clearPendingChallenge,
+        invalidateSession,
       }}
     >
       {children}

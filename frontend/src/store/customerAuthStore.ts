@@ -1,33 +1,43 @@
 import { createContext, useContext } from 'react';
 import type {
-  CustomerProfile,
-  RequestOtpResult,
-  VerifyOtpResult,
+  CustomerProfileDetail,
+  CustomerProfileResponse,
+  SendCustomerOtpResponse,
+  VerifyCustomerOtpResponse,
 } from '../api/customerAuthApi.ts';
 
-export type CustomerAuthStage =
+export type CustomerAuthStatus =
+  | 'checking'
   | 'unauthenticated'
-  | 'entering_mobile'
-  | 'otp_requested'
-  | 'verifying_otp'
-  | 'profile_completion_required'
-  | 'authenticated';
+  | 'profile_incomplete'
+  | 'authenticated'
+  | 'unavailable';
+
+export interface PendingOtpChallenge {
+  challengeId: string;
+  mobileNumber: string;
+  expiresAt: string;
+  resendAfterSeconds: number;
+}
 
 export interface CustomerAuthContextValue {
-  authStage: CustomerAuthStage;
+  status: CustomerAuthStatus;
+  customer: CustomerProfileDetail | null;
+  serviceError: string | null;
+  pendingChallenge: PendingOtpChallenge | null;
   isAuthenticated: boolean;
-  customer: CustomerProfile | null;
-  pendingMobile: string;
-  isBusy: boolean;
-  beginLogin: () => void;
-  setPendingMobile: (mobileDigits: string) => void;
-  changeMobileNumber: () => void;
-  requestOtp: (mobileInput: string) => Promise<RequestOtpResult>;
-  resendOtp: () => Promise<RequestOtpResult>;
-  verifyOtp: (otpInput: string) => Promise<VerifyOtpResult>;
-  completeProfile: (fullNameInput: string) => Promise<CustomerProfile>;
-  updateCustomerName: (fullNameInput: string) => Promise<CustomerProfile>;
+  isProfileIncomplete: boolean;
+  sendOtp: (mobileNumber: string) => Promise<SendCustomerOtpResponse>;
+  verifyOtp: (
+    challengeId: string,
+    code: string
+  ) => Promise<VerifyCustomerOtpResponse>;
+  completeProfile: (fullName: string) => Promise<CustomerProfileResponse>;
+  updateProfile: (fullName: string) => Promise<CustomerProfileResponse>;
+  refreshSession: (options?: { silent?: boolean }) => Promise<void>;
   logout: () => Promise<void>;
+  clearPendingChallenge: () => void;
+  invalidateSession: () => void;
 }
 
 export const CustomerAuthContext = createContext<

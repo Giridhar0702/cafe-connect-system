@@ -1,5 +1,5 @@
 /**
- * Validation, sanitization, and normalization utilities for Indian mobile numbers,
+ * Validation, sanitization, and formatting utilities for Indian mobile numbers,
  * 6-digit numeric OTP codes, and customer profile names.
  */
 
@@ -8,7 +8,7 @@ export const OTP_CODE_REGEX = /^\d{6}$/;
 export const MAX_CUSTOMER_NAME_LENGTH = 100;
 
 /**
- * Extracts a clean 10-digit Indian mobile number from user or order input.
+ * Extracts a clean 10-digit Indian mobile number from user input.
  * Accepts raw 10-digit numbers ("9876543210") as well as "+91" prefixed or
  * formatted strings ("+91 98765 43210", "+91-9876543210").
  * Returns null if the input is not a valid 10-digit Indian mobile number.
@@ -22,15 +22,6 @@ export function extractValidIndianMobileDigits(input: string): string | null {
   }
 
   return withoutPrefix;
-}
-
-/**
- * Normalizes a valid Indian mobile number to canonical E.164 format ("+919876543210").
- * Returns null when the input is invalid.
- */
-export function tryNormalizeIndianMobile(input: string): string | null {
-  const digits = extractValidIndianMobileDigits(input);
-  return digits ? `+91${digits}` : null;
 }
 
 /**
@@ -92,7 +83,9 @@ export function isValidOtpCode(otp: string): boolean {
  * Formats a 10-digit Indian mobile number for clean UI display ("+91 98765 43210").
  */
 export function formatIndianMobileWithCode(mobileDigits: string): string {
-  const clean = extractValidIndianMobileDigits(mobileDigits) ?? mobileDigits.replace(/\D/g, '').slice(0, 10);
+  const clean =
+    extractValidIndianMobileDigits(mobileDigits) ??
+    mobileDigits.replace(/\D/g, '').slice(0, 10);
   if (clean.length === 10) {
     return `+91 ${clean.slice(0, 5)} ${clean.slice(5)}`;
   }
@@ -100,23 +93,39 @@ export function formatIndianMobileWithCode(mobileDigits: string): string {
 }
 
 /**
- * Normalizes whitespace in a customer's full name (trims ends and collapses consecutive spaces).
+ * Trims surrounding whitespace from a customer's full name while preserving
+ * internal spacing and valid Unicode characters (matching backend normalization).
  */
 export function normalizeCustomerName(raw: string): string {
-  return raw.trim().replace(/\s+/g, ' ');
+  return raw.trim();
 }
 
 /**
- * Validates a customer's full name, rejecting empty or whitespace-only names.
- * Returns an error message when invalid, or null when valid.
+ * Returns true if the string contains ASCII control characters (code points 0–31).
+ */
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) < 32) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates a customer's full name against backend requirements:
+ * non-empty after trimming, at most 100 characters, and no control characters.
  */
 export function getCustomerNameValidationError(raw: string): string | null {
-  const normalized = normalizeCustomerName(raw);
-  if (normalized.length === 0) {
+  const trimmed = normalizeCustomerName(raw);
+  if (trimmed.length === 0) {
     return 'Please enter your full name.';
   }
-  if (normalized.length > MAX_CUSTOMER_NAME_LENGTH) {
+  if (trimmed.length > MAX_CUSTOMER_NAME_LENGTH) {
     return `Full name must be ${MAX_CUSTOMER_NAME_LENGTH} characters or fewer.`;
+  }
+  if (hasControlCharacters(trimmed)) {
+    return 'Full name contains invalid control characters.';
   }
   return null;
 }

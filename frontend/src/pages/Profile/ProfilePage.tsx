@@ -1,36 +1,50 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useRef, useState } from 'react';
+import { Navigate, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
   LogIn,
   LogOut,
   Package,
+  RefreshCw,
   User,
 } from 'lucide-react';
-import { CustomerAuthError } from '../../api/customerAuthApi.ts';
-import { initialOrders } from '../../mocks/mockData.ts';
+import { CustomerApiError } from '../../api/customerAuthApi.ts';
 import { useCustomerAuth } from '../../store/customerAuthStore.ts';
-import { useStore } from '../../store/StoreContext.tsx';
-import type { CartItem } from '../../types/index.ts';
 import {
   MAX_CUSTOMER_NAME_LENGTH,
   formatIndianMobileWithCode,
   getCustomerNameValidationError,
-  tryNormalizeIndianMobile,
+  normalizeCustomerName,
 } from '../../utils/customerAuthValidation.ts';
 
-const HARDCODED_MOCK_ORDER_IDS = new Set(initialOrders.map((order) => order.id));
+function mapProfileErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof CustomerApiError) {
+    if (err.isNetworkError) {
+      return 'Unable to reach the server. Please check your connection and try again.';
+    }
+    if (err.status === 401) {
+      return 'Your session has expired. Please log in again.';
+    }
+    if (err.status === 403) {
+      return 'Please complete your profile before making changes.';
+    }
+    if (err.status === 503) {
+      return 'Authentication service is temporarily unavailable. Please try again.';
+    }
+    return err.detail || fallback;
+  }
+  return fallback;
+}
 
 const Profile: React.FC = () => {
   const navigate = useNavigate();
-  const { orders } = useStore();
   const {
-    isAuthenticated,
+    status,
     customer,
-    isBusy,
-    beginLogin,
-    updateCustomerName,
+    serviceError,
+    refreshSession,
+    updateProfile,
     logout,
   } = useCustomerAuth();
 
@@ -38,22 +52,69 @@ const Profile: React.FC = () => {
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [draftName, setDraftName] = useState<string>('');
   const [editError, setEditError] = useState<string>('');
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [isLoggingOut, setIsLoggingOut] = useState<boolean>(false);
+  const [logoutError, setLogoutError] = useState<string>('');
+  const submitLockRef = useRef<boolean>(false);
 
-  const handleGoToLogin = () => {
-    beginLogin();
-    navigate('/profile/login');
-  };
+  if (status === 'checking') {
+    return (
+      <div className="min-h-screen bg-gray-50 py-12 pb-24 md:pb-12">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="bg-white rounded-3xl shadow-sm p-8 border border-gray-100 min-h-[420px] flex items-center justify-center">
+            <p className="text-sm font-medium text-gray-500">
+              Checking your session...
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-  // Guest profile view: hide all profile info, hardcoded customer details, and tabs;
-  // display only the Login button in the main profile content area without auto-redirecting.
-  if (!isAuthenticated || !customer) {
+  if (status === 'unavailable') {
+    return (
+      <div className="min-h-screen bg-gray-50 py-12 pb-24 md:pb-12">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="bg-white rounded-3xl shadow-sm p-8 border border-gray-100 min-h-[420px] flex flex-col items-center justify-center text-center">
+            <div
+              role="alert"
+              className="mb-6 max-w-md p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-start text-sm text-left"
+            >
+              <AlertCircle className="w-5 h-5 mr-2.5 shrink-0 text-red-600 mt-0.5" />
+              <span className="font-medium">
+                {serviceError ??
+                  'Authentication service is temporarily unavailable. Please try again.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void refreshSession({ silent: false });
+              }}
+              className="inline-flex items-center justify-center px-6 py-3 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 transition shadow-md"
+            >
+              <RefreshCw className="w-4 h-4 mr-2" />
+              Retry
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'profile_incomplete') {
+    return <Navigate to="/profile/complete-profile" replace />;
+  }
+
+  // Guest profile view: preserve exact layout displaying only the Login button.
+  if (status !== 'authenticated' || !customer) {
     return (
       <div className="min-h-screen bg-gray-50 py-12 pb-24 md:pb-12">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="bg-white rounded-3xl shadow-sm p-8 border border-gray-100 min-h-[420px] flex items-center justify-center">
             <button
               type="button"
-              onClick={handleGoToLogin}
+              onClick={() => navigate('/profile/login')}
               className="inline-flex items-center justify-center px-8 py-3.5 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 transition shadow-md"
             >
               <LogIn className="w-5 h-5 mr-2" />
@@ -65,36 +126,18 @@ const Profile: React.FC = () => {
     );
   }
 
-  const formattedMobile = formatIndianMobileWithCode(customer.mobileNumber);
-
-  // Filter out hardcoded mock orders and orders belonging to any other customer.
-  const customerCreatedAtMs = Date.parse(customer.createdAt);
-  const customerOrders = orders.filter((order) => {
-    if (HARDCODED_MOCK_ORDER_IDS.has(order.id)) {
-      return false;
-    }
-    if (tryNormalizeIndianMobile(order.phone) !== customer.normalizedMobile) {
-      return false;
-    }
-    const orderDateMs = Date.parse(order.date);
-    if (
-      Number.isFinite(customerCreatedAtMs) &&
-      Number.isFinite(orderDateMs) &&
-      orderDateMs < customerCreatedAtMs
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const displayName = customer.full_name ?? '';
+  const formattedMobile = formatIndianMobileWithCode(customer.mobile_number);
+  const isBusy = isSaving || isLoggingOut;
 
   const handleToggleEdit = () => {
     if (isBusy) return;
     if (isEditing) {
       setIsEditing(false);
-      setDraftName(customer.fullName);
+      setDraftName(displayName);
       setEditError('');
     } else {
-      setDraftName(customer.fullName);
+      setDraftName(displayName);
       setEditError('');
       setIsEditing(true);
     }
@@ -102,7 +145,7 @@ const Profile: React.FC = () => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isBusy) return;
+    if (submitLockRef.current || isBusy) return;
 
     const validationError = getCustomerNameValidationError(draftName);
     if (validationError !== null) {
@@ -114,25 +157,48 @@ const Profile: React.FC = () => {
       return;
     }
 
+    submitLockRef.current = true;
+    setIsSaving(true);
     setEditError('');
+
     try {
-      await updateCustomerName(draftName);
+      await updateProfile(normalizeCustomerName(draftName));
       setIsEditing(false);
     } catch (err) {
-      if (err instanceof CustomerAuthError) {
-        setEditError(err.message);
-      } else {
-        setEditError('Unable to update profile right now. Please try again.');
-      }
+      setEditError(
+        mapProfileErrorMessage(
+          err,
+          'Unable to update profile right now. Please try again.'
+        )
+      );
+    } finally {
+      submitLockRef.current = false;
+      setIsSaving(false);
     }
   };
 
   const handleLogout = async () => {
-    if (isBusy) return;
-    setIsEditing(false);
-    setEditError('');
-    setActiveTab('Personal');
-    await logout();
+    if (submitLockRef.current || isBusy) return;
+    submitLockRef.current = true;
+    setIsLoggingOut(true);
+    setLogoutError('');
+
+    try {
+      await logout();
+      setIsEditing(false);
+      setEditError('');
+      setActiveTab('Personal');
+    } catch (err) {
+      setLogoutError(
+        mapProfileErrorMessage(
+          err,
+          'Unable to log out right now. Please try again.'
+        )
+      );
+    } finally {
+      submitLockRef.current = false;
+      setIsLoggingOut(false);
+    }
   };
 
   return (
@@ -151,7 +217,7 @@ const Profile: React.FC = () => {
                   <User className="w-10 h-10" />
                 </div>
                 <h2 className="text-xl font-bold text-gray-900 text-center break-words max-w-full">
-                  {customer.fullName}
+                  {displayName}
                 </h2>
                 <p className="text-gray-500 text-sm mt-1 mb-6 font-medium">
                   {formattedMobile}
@@ -184,11 +250,14 @@ const Profile: React.FC = () => {
                   <div className="pt-2 mt-2 border-t border-gray-100">
                     <button
                       type="button"
-                      onClick={handleLogout}
+                      onClick={() => {
+                        void handleLogout();
+                      }}
                       disabled={isBusy}
                       className="w-full flex items-center p-3 rounded-xl transition font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
                     >
-                      <LogOut className="w-5 h-5 mr-3" /> Logout
+                      <LogOut className="w-5 h-5 mr-3" />{' '}
+                      {isLoggingOut ? 'Logging out...' : 'Logout'}
                     </button>
                   </div>
                 </div>
@@ -199,6 +268,16 @@ const Profile: React.FC = () => {
           {/* Main Content */}
           <div className="md:w-3/4">
             <div className="bg-white rounded-3xl shadow-sm p-8 border border-gray-100 min-h-[500px]">
+              {logoutError && (
+                <div
+                  role="alert"
+                  className="mb-6 p-3.5 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-start text-sm"
+                >
+                  <AlertCircle className="w-5 h-5 mr-2.5 shrink-0 text-red-600 mt-0.5" />
+                  <span className="font-medium">{logoutError}</span>
+                </div>
+              )}
+
               {activeTab === 'Personal' && (
                 <div>
                   <div className="flex justify-between items-center mb-6">
@@ -225,7 +304,11 @@ const Profile: React.FC = () => {
                     </div>
                   )}
 
-                  <form onSubmit={handleSave} noValidate className="space-y-6 max-w-lg">
+                  <form
+                    onSubmit={handleSave}
+                    noValidate
+                    className="space-y-6 max-w-lg"
+                  >
                     <div>
                       <label
                         htmlFor="profile-full-name"
@@ -237,7 +320,7 @@ const Profile: React.FC = () => {
                         id="profile-full-name"
                         type="text"
                         maxLength={MAX_CUSTOMER_NAME_LENGTH}
-                        value={isEditing ? draftName : customer.fullName}
+                        value={isEditing ? draftName : displayName}
                         onChange={(e) => {
                           setDraftName(e.target.value);
                           if (editError) {
@@ -256,10 +339,12 @@ const Profile: React.FC = () => {
                         >
                           Mobile Number
                         </label>
-                        <span className="inline-flex items-center text-xs font-semibold text-green-700 bg-green-50 px-2 py-0.5 rounded-full border border-green-200">
-                          <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
-                          Verified
-                        </span>
+                        {customer.phone_verified && (
+                          <span className="inline-flex items-center text-xs font-semibold text-green-700 bg-green-50 px-2 py-0.5 rounded-full border border-green-200">
+                            <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                            Verified
+                          </span>
+                        )}
                       </div>
                       <input
                         id="profile-mobile-number"
@@ -277,7 +362,7 @@ const Profile: React.FC = () => {
                         disabled={isBusy}
                         className="px-6 py-3 bg-primary-600 text-white rounded-xl font-bold hover:bg-primary-700 shadow-md transition disabled:opacity-50"
                       >
-                        {isBusy ? 'Saving...' : 'Save Changes'}
+                        {isSaving ? 'Saving...' : 'Save Changes'}
                       </button>
                     )}
                   </form>
@@ -289,80 +374,19 @@ const Profile: React.FC = () => {
                   <h2 className="text-2xl font-bold text-gray-900 mb-6">
                     Order History
                   </h2>
-                  {customerOrders.length === 0 ? (
-                    <div className="text-center py-10 bg-gray-50 rounded-2xl border border-gray-100">
-                      <Package className="w-12 h-12 text-gray-400 mx-auto mb-3" />
-                      <p className="text-gray-500 font-medium">
-                        You haven&apos;t placed any orders yet.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => navigate('/menu')}
-                        className="mt-4 px-6 py-2 bg-primary-600 text-white rounded-lg font-medium hover:bg-primary-700 transition"
-                      >
-                        Start Ordering
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      {customerOrders.map((order) => (
-                        <div
-                          key={order.id}
-                          className="border border-gray-200 rounded-2xl p-5 hover:shadow-md transition-shadow bg-white"
-                        >
-                          <div className="flex justify-between items-start mb-4 border-b border-gray-100 pb-4">
-                            <div>
-                              <p className="font-bold text-gray-900 text-lg">
-                                Order #{order.id}
-                              </p>
-                              <p className="text-sm text-gray-500">
-                                {new Date(order.date).toLocaleString()}
-                              </p>
-                            </div>
-                            <div className="text-right flex flex-col items-end">
-                              <p className="font-extrabold text-primary-600 text-lg">
-                                ₹{order.total}
-                              </p>
-                              <span
-                                className={`mt-1 text-xs font-bold px-3 py-1 rounded-full ${
-                                  order.status === 'Delivered'
-                                    ? 'bg-green-100 text-green-700'
-                                    : 'bg-blue-100 text-blue-700'
-                                }`}
-                              >
-                                {order.status}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="mb-4">
-                            <p className="text-sm font-medium text-gray-700 mb-2">
-                              Items Ordered:
-                            </p>
-                            <ul className="text-sm text-gray-600 space-y-1 list-disc list-inside">
-                              {order.items.map(
-                                (item: CartItem, index: number) => (
-                                  <li key={`${item.id}-${index}`}>
-                                    {item.quantity} × {item.name}
-                                  </li>
-                                )
-                              )}
-                            </ul>
-                          </div>
-
-                          <div className="flex justify-end pt-2">
-                            <button
-                              type="button"
-                              onClick={() => navigate(`/orders/${order.id}`)}
-                              className="px-5 py-2 border border-primary-500 text-primary-600 font-semibold rounded-lg hover:bg-primary-50 transition-colors"
-                            >
-                              Track Order
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <div className="text-center py-10 bg-gray-50 rounded-2xl border border-gray-100">
+                    <Package className="w-12 h-12 text-gray-400 mx-auto mb-3" />
+                    <p className="text-gray-500 font-medium">
+                      You haven&apos;t placed any orders yet.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/menu')}
+                      className="mt-4 px-6 py-2 bg-primary-600 text-white rounded-lg font-medium hover:bg-primary-700 transition"
+                    >
+                      Start Ordering
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

@@ -9,32 +9,32 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { createServer, type ViteDevServer } from 'vite';
 
 import {
-  CustomerAuthError,
-  SERVICE_UNAVAILABLE_MESSAGE,
-  resolveCustomerAuthService,
-  type CustomerProfile,
+  CustomerApiError,
+  completeCustomerProfile,
+  getCustomerOtpStatus,
+  getCustomerSession,
+  logoutCustomer,
+  registerCustomerUnauthorizedHandler,
+  sendCustomerOtp,
+  updateCustomerProfile,
+  verifyCustomerOtp,
+  type CustomerProfileDetail,
 } from '../src/api/customerAuthApi.ts';
+import type {
+  CustomerAuthContextValue,
+  CustomerAuthStatus,
+} from '../src/store/customerAuthStore.ts';
 import {
-  DEMO_CUSTOMER_OTP,
-  createMockCustomerAuthService,
-} from '../src/mocks/customerAuthMock.ts';
-import {
-  extractValidIndianMobileDigits,
   formatIndianMobileWithCode,
   getCustomerNameValidationError,
   getMobileValidationError,
   isValidIndianMobile,
   isValidOtpCode,
+  normalizeCustomerName,
   sanitizeMobileInputDigits,
   sanitizeOtpDigits,
-  tryNormalizeIndianMobile,
 } from '../src/utils/customerAuthValidation.ts';
-import type {
-  CustomerAuthContextValue,
-  CustomerAuthStage,
-} from '../src/store/customerAuthStore.ts';
 
-// Observable in-memory Web Storage stub for StoreProvider SSR and PII non-persistence verification.
 class MemoryWebStorage implements Storage {
   private readonly store = new Map<string, string>();
   readonly writes: Array<{ key: string; value: string }> = [];
@@ -82,7 +82,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const frontendRoot = path.resolve(__dirname, '..');
 
 function buildContextValue(
-  overrides: Partial<CustomerAuthContextValue> & { authStage: CustomerAuthStage }
+  overrides: Partial<CustomerAuthContextValue> & {
+    status: CustomerAuthStatus;
+  }
 ): CustomerAuthContextValue {
   const noopAsync = async () => {
     throw new Error('Not invoked in static render test');
@@ -90,211 +92,324 @@ function buildContextValue(
   const customer = overrides.customer ?? null;
 
   return {
-    authStage: overrides.authStage,
-    isAuthenticated:
-      overrides.authStage === 'authenticated' && customer !== null,
+    status: overrides.status,
     customer,
-    pendingMobile: overrides.pendingMobile ?? '',
-    isBusy: overrides.isBusy ?? false,
-    beginLogin: overrides.beginLogin ?? (() => {}),
-    setPendingMobile: overrides.setPendingMobile ?? (() => {}),
-    changeMobileNumber: overrides.changeMobileNumber ?? (() => {}),
-    requestOtp: overrides.requestOtp ?? noopAsync,
-    resendOtp: overrides.resendOtp ?? noopAsync,
+    serviceError: overrides.serviceError ?? null,
+    pendingChallenge: overrides.pendingChallenge ?? null,
+    isAuthenticated: overrides.status === 'authenticated' && customer !== null,
+    isProfileIncomplete:
+      overrides.status === 'profile_incomplete' && customer !== null,
+    sendOtp: overrides.sendOtp ?? noopAsync,
     verifyOtp: overrides.verifyOtp ?? noopAsync,
     completeProfile: overrides.completeProfile ?? noopAsync,
-    updateCustomerName: overrides.updateCustomerName ?? noopAsync,
+    updateProfile: overrides.updateProfile ?? noopAsync,
+    refreshSession: overrides.refreshSession ?? (async () => {}),
     logout: overrides.logout ?? (async () => {}),
+    clearPendingChallenge: overrides.clearPendingChallenge ?? (() => {}),
+    invalidateSession: overrides.invalidateSession ?? (() => {}),
+  };
+}
+
+interface RecordedCall {
+  url: string;
+  init: RequestInit;
+}
+
+function createFetchMock(
+  handler: (url: string, init: RequestInit) => Response | Promise<Response>
+): { calls: RecordedCall[]; restore: () => void } {
+  const calls: RecordedCall[] = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ): Promise<Response> => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const resolvedInit = init ?? {};
+    calls.push({ url, init: resolvedInit });
+    return handler(url, resolvedInit);
+  };
+
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = originalFetch;
+    },
   };
 }
 
 describe('Customer Auth Validation Utilities', () => {
-  it('3. accepts valid 10-digit Indian mobile numbers and rejects invalid ones', () => {
+  it('validates 10-digit Indian mobile numbers and OTP digits accurately', () => {
     assert.equal(isValidIndianMobile('9876543210'), true);
     assert.equal(isValidIndianMobile('6384021234'), true);
     assert.equal(isValidIndianMobile('+91 87654 32109'), true);
-    assert.equal(tryNormalizeIndianMobile(' 98765-43210 '), '+919876543210');
-
-    // Invalid lengths, non-numeric, or starting with 0-5
-    assert.equal(isValidIndianMobile(''), false);
-    assert.equal(isValidIndianMobile('98765'), false);
     assert.equal(isValidIndianMobile('1234567890'), false);
-    assert.equal(isValidIndianMobile('0987654321'), false);
-    assert.equal(isValidIndianMobile('5555555555'), false);
-    assert.equal(isValidIndianMobile('98765abcde'), false);
-    assert.equal(extractValidIndianMobileDigits('987654321099'), null);
-
-    assert.notEqual(getMobileValidationError('12345'), null);
+    assert.equal(isValidIndianMobile('5999999999'), false);
+    assert.equal(isValidIndianMobile('98765'), false);
     assert.notEqual(getMobileValidationError('1234567890'), null);
     assert.equal(getMobileValidationError('9876543210'), null);
+
+    assert.equal(sanitizeMobileInputDigits('+91 98765 43210'), '9876543210');
+    assert.equal(sanitizeOtpDigits('01-23a45678'), '012345');
+    assert.equal(isValidOtpCode('012345'), true);
+    assert.equal(isValidOtpCode('01234a'), false);
+    assert.equal(formatIndianMobileWithCode('9876543210'), '+91 98765 43210');
   });
 
-  it('sanitizes mobile paste, numeric OTP paste, and rejects whitespace-only names', () => {
-    assert.equal(sanitizeMobileInputDigits('+91 98765 43210'), '9876543210');
-    assert.equal(sanitizeOtpDigits(' 12-34a5678 '), '123456');
-    assert.equal(isValidOtpCode('123456'), true);
-    assert.equal(isValidOtpCode('12345a'), false);
-    assert.equal(isValidOtpCode('12345'), false);
-
+  it('trims names while preserving valid Unicode and rejects empty, overlong, or control chars', () => {
+    assert.equal(normalizeCustomerName('  கார்த்திக் ராஜா  '), 'கார்த்திக் ராஜா');
+    assert.equal(getCustomerNameValidationError('  கார்த்திக் ராஜா  '), null);
+    assert.equal(getCustomerNameValidationError('José García'), null);
     assert.notEqual(getCustomerNameValidationError(''), null);
-    assert.notEqual(getCustomerNameValidationError('    \t\n  '), null);
-    assert.equal(getCustomerNameValidationError('Karthik Raja'), null);
-    assert.equal(formatIndianMobileWithCode('9876543210'), '+91 98765 43210');
+    assert.notEqual(getCustomerNameValidationError('   \t\n '), null);
+    assert.notEqual(getCustomerNameValidationError('A'.repeat(101)), null);
+    assert.notEqual(getCustomerNameValidationError('Bad\x00Name'), null);
   });
 });
 
-describe('Development Mock Customer Auth Service & Production Lockout', () => {
+describe('Customer Auth Real API Client (mocked fetch)', () => {
   beforeEach(() => {
     fakeLocalStorage.clear();
     fakeSessionStorage.clear();
+    registerCustomerUnauthorizedHandler(null);
   });
 
-  it('3-11. completes first-time signup, logout, returning customer skip, and second new number flow strictly in memory', async () => {
-    const authService = createMockCustomerAuthService({
-      simulatedDelayMs: 0,
-      isAllowed: () => true,
-    });
-
-    // 3. Invalid mobile rejected
-    await assert.rejects(
-      () => authService.requestOtp('1234567890'),
-      (err: unknown) =>
-        err instanceof CustomerAuthError && err.code === 'INVALID_MOBILE'
-    );
-
-    // 4. Send OTP for new customer #1
-    const otpReq1 = await authService.requestOtp('9876543210');
-    assert.equal(otpReq1.mobileNumber, '9876543210');
-    assert.equal(otpReq1.normalizedMobile, '+919876543210');
-
-    // 5. Incorrect OTP rejected without consuming pending OTP request
-    await assert.rejects(
-      () => authService.verifyOtp('9876543210', '000000'),
-      (err: unknown) =>
-        err instanceof CustomerAuthError && err.code === 'INVALID_OTP'
-    );
-    await assert.rejects(
-      () => authService.verifyOtp('9876543210', '12ab56'),
-      (err: unknown) =>
-        err instanceof CustomerAuthError && err.code === 'INVALID_OTP'
-    );
-
-    // Direct profile completion before OTP verification is blocked
-    await assert.rejects(
-      () => authService.completeProfile('forged-token', 'Anitha'),
-      (err: unknown) =>
-        err instanceof CustomerAuthError && err.code === 'VERIFICATION_REQUIRED'
-    );
-
-    // 6. Correct demo OTP succeeds for new customer -> requires profile completion
-    const verifyNew = await authService.verifyOtp(
-      '9876543210',
-      DEMO_CUSTOMER_OTP
-    );
-    assert.equal(verifyNew.status, 'profile_completion_required');
-    if (verifyNew.status !== 'profile_completion_required') {
-      assert.fail('Expected profile_completion_required');
-    }
-
-    // Whitespace-only name rejected without consuming verification token
-    await assert.rejects(
-      () => authService.completeProfile(verifyNew.verificationToken, '   '),
-      (err: unknown) =>
-        err instanceof CustomerAuthError && err.code === 'INVALID_NAME'
-    );
-
-    // 7 & 8. Valid name saves temporary demo profile
-    const createdProfile = await authService.completeProfile(
-      verifyNew.verificationToken,
-      '  Meenakshi   Sundaram  '
-    );
-    assert.equal(createdProfile.fullName, 'Meenakshi Sundaram');
-    assert.equal(createdProfile.mobileNumber, '9876543210');
-    assert.equal(createdProfile.normalizedMobile, '+919876543210');
-
-    // Edit profile updates full name while keeping mobile number read-only
-    const updatedProfile = await authService.updateProfileName(
-      '+919876543210',
-      'Meenakshi S'
-    );
-    assert.equal(updatedProfile.fullName, 'Meenakshi S');
-    assert.equal(updatedProfile.mobileNumber, '9876543210');
-
-    // 9 & 10. Logout & log back in with same number (formatted differently) skips name collection
-    await authService.logout();
-    await authService.requestOtp('+91 98765-43210');
-    const verifyReturning = await authService.verifyOtp(
-      '+91 98765-43210',
-      DEMO_CUSTOMER_OTP
-    );
-    assert.equal(verifyReturning.status, 'authenticated');
-    if (verifyReturning.status === 'authenticated') {
-      assert.equal(verifyReturning.customer.fullName, 'Meenakshi S');
-      assert.equal(verifyReturning.customer.mobileNumber, '9876543210');
-    }
-
-    // 11. Logging in with a DIFFERENT new number requires name collection
-    await authService.requestOtp('9123456780');
-    const verifySecondNew = await authService.verifyOtp(
-      '9123456780',
-      DEMO_CUSTOMER_OTP
-    );
-    assert.equal(verifySecondNew.status, 'profile_completion_required');
-
-    // Zero customer PII written to localStorage or sessionStorage
-    assert.equal(fakeLocalStorage.writes.length, 0);
-    assert.equal(fakeSessionStorage.writes.length, 0);
-  });
-
-  it('strictly blocks demo OTP and mock auth in production mode and excludes demo OTP from production dist bundle', async () => {
-    const prodApi = resolveCustomerAuthService(false);
-    await assert.rejects(
-      () => prodApi.requestOtp('9876543210'),
-      (err: unknown) =>
-        err instanceof CustomerAuthError &&
-        err.code === 'SERVICE_UNAVAILABLE' &&
-        err.status === 503 &&
-        err.message === SERVICE_UNAVAILABLE_MESSAGE
-    );
-    await assert.rejects(
-      () => prodApi.verifyOtp('9876543210', '123456'),
-      (err: unknown) =>
-        err instanceof CustomerAuthError && err.code === 'SERVICE_UNAVAILABLE'
-    );
-
-    const lockedMock = createMockCustomerAuthService({
-      simulatedDelayMs: 0,
-      isAllowed: () => false,
-    });
-    await assert.rejects(
-      () => lockedMock.requestOtp('9876543210'),
-      (err: unknown) =>
-        err instanceof CustomerAuthError && err.code === 'SERVICE_UNAVAILABLE'
-    );
-
-    // Inspect compiled production bundle in dist/assets/*.js to confirm dev demo OTP hint/secret is stripped
-    const distAssetsDir = path.join(frontendRoot, 'dist', 'assets');
-    if (fs.existsSync(distAssetsDir)) {
-      const jsFiles = fs
-        .readdirSync(distAssetsDir)
-        .filter((f) => f.endsWith('.js'));
-      assert.ok(jsFiles.length > 0, 'Expected production JS bundle in dist/assets');
-      for (const jsFile of jsFiles) {
-        const bundleText = fs.readFileSync(
-          path.join(distAssetsDir, jsFile),
-          'utf8'
+  it('calls all 7 backend endpoints with credentials: include, CSRF header, and exact payloads', async () => {
+    const challengeId = '11111111-1111-1111-1111-111111111111';
+    const customerId = '22222222-2222-2222-2222-222222222222';
+    const mock = createFetchMock((url) => {
+      if (url.endsWith('/api/v1/customer/auth/send-otp')) {
+        return new Response(
+          JSON.stringify({
+            message: 'OTP requested successfully',
+            challenge_id: challengeId,
+            expires_at: '2026-12-30T16:00:00Z',
+            resend_after_seconds: 60,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
         );
-        assert.doesNotMatch(bundleText, /Development demo OTP/);
-        assert.doesNotMatch(bundleText, /demo-vtok-/);
-        assert.doesNotMatch(bundleText, /123456/);
       }
+      if (url.endsWith(`/api/v1/customer/auth/otp-status/${challengeId}`)) {
+        return new Response(
+          JSON.stringify({
+            challenge_id: challengeId,
+            delivery_channel: 'whatsapp',
+            delivery_status: 'delivered',
+            delivered_at: '2026-12-30T15:55:04Z',
+            expires_at: '2026-12-30T16:00:00Z',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/customer/auth/verify-otp')) {
+        return new Response(
+          JSON.stringify({
+            message: 'Mobile number verified',
+            profile_completed: false,
+            customer: {
+              id: customerId,
+              mobile_number: '+919876543210',
+              full_name: null,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/customer/auth/complete-profile')) {
+        return new Response(
+          JSON.stringify({
+            message: 'Profile completed successfully',
+            profile_completed: true,
+            customer: {
+              id: customerId,
+              mobile_number: '+919876543210',
+              full_name: 'Karthik Raja',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/customer/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            customer: {
+              id: customerId,
+              mobile_number: '+919876543210',
+              full_name: 'Karthik Raja',
+              phone_verified: true,
+              phone_verified_at: '2026-12-30T15:55:10Z',
+              profile_completed: true,
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/customer/profile')) {
+        return new Response(
+          JSON.stringify({
+            message: 'Profile updated successfully',
+            profile_completed: true,
+            customer: {
+              id: customerId,
+              mobile_number: '+919876543210',
+              full_name: 'Karthik R',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/api/v1/customer/auth/logout')) {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    try {
+      const sent = await sendCustomerOtp('9876543210');
+      assert.equal(sent.challenge_id, challengeId);
+      assert.equal(sent.resend_after_seconds, 60);
+
+      const delivery = await getCustomerOtpStatus(challengeId);
+      assert.equal(delivery.delivery_channel, 'whatsapp');
+      assert.equal(delivery.delivery_status, 'delivered');
+
+      const verified = await verifyCustomerOtp(challengeId, '012345');
+      assert.equal(verified.profile_completed, false);
+      assert.equal(verified.customer.full_name, null);
+
+      const completed = await completeCustomerProfile('Karthik Raja');
+      assert.equal(completed.profile_completed, true);
+      assert.equal(completed.customer.full_name, 'Karthik Raja');
+
+      const session = await getCustomerSession();
+      assert.equal(session.customer.profile_completed, true);
+      assert.equal(session.customer.phone_verified, true);
+
+      const updated = await updateCustomerProfile('Karthik R');
+      assert.equal(updated.customer.full_name, 'Karthik R');
+
+      await logoutCustomer();
+
+      assert.equal(mock.calls.length, 7);
+      for (const call of mock.calls) {
+        assert.equal(call.init.credentials, 'include');
+        const headers = call.init.headers as Record<string, string>;
+        if (call.init.method === 'POST' || call.init.method === 'PATCH') {
+          assert.equal(headers['X-CSRF-Protection'], '1');
+        }
+      }
+
+      // Leading zero preserved as string in verify-otp body
+      const verifyBody = JSON.parse(String(mock.calls[2].init.body));
+      assert.deepEqual(verifyBody, {
+        challenge_id: challengeId,
+        code: '012345',
+      });
+
+      // Only full_name sent on complete-profile and PATCH profile
+      assert.deepEqual(JSON.parse(String(mock.calls[3].init.body)), {
+        full_name: 'Karthik Raja',
+      });
+      assert.deepEqual(JSON.parse(String(mock.calls[5].init.body)), {
+        full_name: 'Karthik R',
+      });
+
+      // Zero storage writes
+      assert.equal(fakeLocalStorage.writes.length, 0);
+      assert.equal(fakeSessionStorage.writes.length, 0);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('does NOT trigger global unauthorized handler on verify-otp 401, but DOES on protected endpoints', async () => {
+    let unauthorizedCalls = 0;
+    registerCustomerUnauthorizedHandler(() => {
+      unauthorizedCalls += 1;
+    });
+
+    const mock = createFetchMock(
+      () =>
+        new Response(JSON.stringify({ detail: 'Invalid or expired OTP code.' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        })
+    );
+
+    try {
+      await assert.rejects(
+        () => verifyCustomerOtp('11111111-1111-1111-1111-111111111111', '000000'),
+        (err: unknown) => err instanceof CustomerApiError && err.status === 401
+      );
+      assert.equal(unauthorizedCalls, 0);
+
+      await assert.rejects(
+        () => updateCustomerProfile('Name'),
+        (err: unknown) => err instanceof CustomerApiError && err.status === 401
+      );
+      assert.equal(unauthorizedCalls, 1);
+
+      await assert.rejects(
+        () => completeCustomerProfile('Name'),
+        (err: unknown) => err instanceof CustomerApiError && err.status === 401
+      );
+      assert.equal(unauthorizedCalls, 2);
+    } finally {
+      mock.restore();
+    }
+  });
+
+  it('parses Retry-After on 429 and maps network errors / 503 cleanly', async () => {
+    const mock429 = createFetchMock(
+      () =>
+        new Response(
+          JSON.stringify({ detail: 'Please wait before requesting another OTP.' }),
+          {
+            status: 429,
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '42',
+            },
+          }
+        )
+    );
+    try {
+      await assert.rejects(
+        () => sendCustomerOtp('9876543210'),
+        (err: unknown) =>
+          err instanceof CustomerApiError &&
+          err.status === 429 &&
+          err.retryAfterSeconds === 42
+      );
+    } finally {
+      mock429.restore();
+    }
+
+    const mockNetErr = createFetchMock(() => {
+      throw new TypeError('Failed to fetch');
+    });
+    try {
+      await assert.rejects(
+        () => getCustomerSession(),
+        (err: unknown) =>
+          err instanceof CustomerApiError &&
+          err.isNetworkError === true &&
+          err.isServiceUnavailable === true
+      );
+    } finally {
+      mockNetErr.restore();
     }
   });
 });
 
-describe('Customer Auth Pages, Route Guards, and Admin Auth Isolation UI Rendering', () => {
+describe('Customer Auth Pages, Route Guards, Mock Removal & Admin Isolation', () => {
   let vite: ViteDevServer;
-  let StoreProviderComp: React.ComponentType<{ children: React.ReactNode }>;
   let CustomerAuthCtx: React.Context<CustomerAuthContextValue | undefined>;
   let ProfileComp: React.ComponentType;
   let CustomerLoginComp: React.ComponentType;
@@ -310,7 +425,6 @@ describe('Customer Auth Pages, Route Guards, and Admin Auth Isolation UI Renderi
       logLevel: 'silent',
     });
 
-    const storeMod = await vite.ssrLoadModule('/src/store/StoreContext.tsx');
     const custStoreMod = await vite.ssrLoadModule(
       '/src/store/customerAuthStore.ts'
     );
@@ -330,7 +444,6 @@ describe('Customer Auth Pages, Route Guards, and Admin Auth Isolation UI Renderi
       '/src/pages/Admin/AdminLogin.tsx'
     );
 
-    StoreProviderComp = storeMod.StoreProvider;
     CustomerAuthCtx = custStoreMod.CustomerAuthContext;
     ProfileComp = profileMod.default;
     CustomerLoginComp = loginMod.default;
@@ -349,150 +462,162 @@ describe('Customer Auth Pages, Route Guards, and Admin Auth Isolation UI Renderi
   ): string {
     return renderToStaticMarkup(
       React.createElement(
-        StoreProviderComp,
-        null,
+        CustomerAuthCtx.Provider,
+        { value: authValue },
         React.createElement(
-          CustomerAuthCtx.Provider,
-          { value: authValue },
+          MemoryRouter,
+          { initialEntries: [initialPath] },
           React.createElement(
-            MemoryRouter,
-            { initialEntries: [initialPath] },
-            React.createElement(
-              Routes,
-              null,
-              React.createElement(Route, {
-                path: '/profile',
-                element: React.createElement(ProfileComp),
-              }),
-              React.createElement(Route, {
-                path: '/profile/login',
-                element: React.createElement(CustomerLoginComp),
-              }),
-              React.createElement(Route, {
-                path: '/profile/complete-profile',
-                element: React.createElement(CompleteProfileComp),
-              })
-            )
+            Routes,
+            null,
+            React.createElement(Route, {
+              path: '/profile',
+              element: React.createElement(ProfileComp),
+            }),
+            React.createElement(Route, {
+              path: '/profile/login',
+              element: React.createElement(CustomerLoginComp),
+            }),
+            React.createElement(Route, {
+              path: '/profile/complete-profile',
+              element: React.createElement(CompleteProfileComp),
+            })
           )
         )
       )
     );
   }
 
-  it('1. Guest /profile displays ONLY the Login button without hardcoded data or auto-redirect', () => {
-    const html = renderCustomerRoutes(
+  it('renders checking, unavailable (with Retry), unauthenticated (Login only), and authenticated states on /profile', () => {
+    const checkingHtml = renderCustomerRoutes(
       '/profile',
-      buildContextValue({ authStage: 'unauthenticated' })
+      buildContextValue({ status: 'checking' })
     );
+    assert.match(checkingHtml, /Checking your session/);
+    assert.doesNotMatch(checkingHtml, />Login<\/button>/);
 
-    assert.match(html, /Login<\/button>/);
-    assert.doesNotMatch(html, /Giridhar/);
-    assert.doesNotMatch(html, /9876543210/);
-    assert.doesNotMatch(html, /Personal Information/);
-    assert.doesNotMatch(html, /Order History/);
-    assert.doesNotMatch(html, /Send OTP/);
-  });
-
-  it('2 & 4. /profile/login renders +91 mobile entry initially and reveals OTP section after Send OTP', () => {
-    const mobileStepHtml = renderCustomerRoutes(
-      '/profile/login',
-      buildContextValue({ authStage: 'entering_mobile', pendingMobile: '' })
-    );
-
-    assert.match(mobileStepHtml, />Login<\/h1>/);
-    assert.match(mobileStepHtml, /\+91/);
-    assert.match(mobileStepHtml, /Send OTP/);
-    assert.doesNotMatch(mobileStepHtml, /Verify OTP/);
-    assert.doesNotMatch(mobileStepHtml, /password/i);
-    assert.doesNotMatch(mobileStepHtml, /email/i);
-
-    const otpStepHtml = renderCustomerRoutes(
-      '/profile/login',
+    const unavailableHtml = renderCustomerRoutes(
+      '/profile',
       buildContextValue({
-        authStage: 'otp_requested',
-        pendingMobile: '9876543210',
+        status: 'unavailable',
+        serviceError: 'Backend unreachable',
       })
     );
+    assert.match(unavailableHtml, /Backend unreachable/);
+    assert.match(unavailableHtml, /Retry/);
+    assert.doesNotMatch(unavailableHtml, /Giridhar/);
 
-    assert.match(otpStepHtml, /\+91 98765 43210/);
-    assert.match(otpStepHtml, />Change<\/button>/);
-    assert.match(otpStepHtml, /OTP digit 1 of 6/);
-    assert.match(otpStepHtml, /OTP digit 6 of 6/);
-    assert.match(otpStepHtml, /Verify OTP/);
-    assert.match(otpStepHtml, /Resend OTP/);
-  });
-
-  it('6 & 7. /profile/complete-profile blocks direct unverified access and renders read-only mobile when verified', () => {
-    // Direct unverified access renders <Navigate to="/profile/login" replace /> (empty SSR output, zero form fields)
-    for (const unverifiedStage of [
-      'unauthenticated',
-      'entering_mobile',
-      'otp_requested',
-    ] as const) {
-      const guardedHtml = renderCustomerRoutes(
-        '/profile/complete-profile',
-        buildContextValue({
-          authStage: unverifiedStage,
-          pendingMobile: '9876543210',
-        })
-      );
-      assert.equal(guardedHtml, '');
-      assert.doesNotMatch(guardedHtml, /Complete Your Profile/);
-    }
-
-    // After OTP verification for new number, renders Full Name + read-only verified mobile + Continue
-    const completeHtml = renderCustomerRoutes(
-      '/profile/complete-profile',
-      buildContextValue({
-        authStage: 'profile_completion_required',
-        pendingMobile: '9123456789',
-      })
+    const guestHtml = renderCustomerRoutes(
+      '/profile',
+      buildContextValue({ status: 'unauthenticated' })
     );
-    assert.match(completeHtml, /Complete Your Profile/);
-    assert.match(completeHtml, /Full Name/);
-    assert.match(completeHtml, /\+91 91234 56789/);
-    assert.match(completeHtml, /readOnly=""/i);
-    assert.match(completeHtml, />Continue<\/button>/);
-    assert.doesNotMatch(completeHtml, /password/i);
-    assert.doesNotMatch(completeHtml, /email/i);
-  });
+    assert.match(guestHtml, /Login<\/button>/);
+    assert.doesNotMatch(guestHtml, /Giridhar/);
+    assert.doesNotMatch(guestHtml, /Personal Information/);
+    assert.doesNotMatch(guestHtml, /Order History/);
 
-  it('8 & 9. Authenticated /profile displays customer name, read-only mobile, Logout, hides hardcoded orders, and logout restores guest view', () => {
-    const demoCustomer: CustomerProfile = {
-      mobileNumber: '9876543210',
-      normalizedMobile: '+919876543210',
-      fullName: 'Senthil Nathan',
-      createdAt: new Date().toISOString(),
+    const customer: CustomerProfileDetail = {
+      id: '22222222-2222-2222-2222-222222222222',
+      mobile_number: '+919876543210',
+      full_name: 'Senthil Nathan',
+      phone_verified: true,
+      phone_verified_at: '2026-12-30T15:00:00Z',
+      profile_completed: true,
     };
-
     const authHtml = renderCustomerRoutes(
       '/profile',
-      buildContextValue({
-        authStage: 'authenticated',
-        customer: demoCustomer,
-      })
+      buildContextValue({ status: 'authenticated', customer })
     );
-
     assert.match(authHtml, /Senthil Nathan/);
     assert.match(authHtml, /\+91 98765 43210/);
-    assert.match(authHtml, /Personal Information/);
-    assert.match(authHtml, /Order History/);
+    assert.match(authHtml, /Verified/);
     assert.match(authHtml, /Edit Profile/);
     assert.match(authHtml, /Logout/);
     assert.doesNotMatch(authHtml, /Giridhar/);
     assert.doesNotMatch(authHtml, /ORD-1025/);
-    assert.doesNotMatch(authHtml, /ORD-1020/);
-
-    // After logout (unauthenticated stage), guest profile view is restored
-    const loggedOutHtml = renderCustomerRoutes(
-      '/profile',
-      buildContextValue({ authStage: 'unauthenticated' })
-    );
-    assert.match(loggedOutHtml, /Login<\/button>/);
-    assert.doesNotMatch(loggedOutHtml, /Senthil Nathan/);
   });
 
-  it('12. Existing AdminAuthProvider and AdminLogin render independently without customer auth interference', () => {
+  it('renders /profile/login mobile step and OTP step without any demo OTP label', () => {
+    const mobileHtml = renderCustomerRoutes(
+      '/profile/login',
+      buildContextValue({ status: 'unauthenticated', pendingChallenge: null })
+    );
+    assert.match(mobileHtml, />Login<\/h1>/);
+    assert.match(mobileHtml, /\+91/);
+    assert.match(mobileHtml, /Send OTP/);
+    assert.doesNotMatch(mobileHtml, /demo OTP/i);
+
+    const otpHtml = renderCustomerRoutes(
+      '/profile/login',
+      buildContextValue({
+        status: 'unauthenticated',
+        pendingChallenge: {
+          challengeId: '11111111-1111-1111-1111-111111111111',
+          mobileNumber: '9876543210',
+          expiresAt: '2026-12-30T16:00:00Z',
+          resendAfterSeconds: 60,
+        },
+      })
+    );
+    assert.match(otpHtml, /\+91 98765 43210/);
+    assert.match(otpHtml, />Change<\/button>/);
+    assert.match(otpHtml, /OTP digit 1 of 6/);
+    assert.match(otpHtml, /Verify OTP/);
+    assert.match(otpHtml, /Resend OTP/);
+    assert.doesNotMatch(otpHtml, /demo OTP/i);
+    assert.doesNotMatch(otpHtml, /123456/);
+  });
+
+  it('guards /profile/complete-profile and restores verified mobile on refresh', () => {
+    // Blocked when unauthenticated
+    const unauthHtml = renderCustomerRoutes(
+      '/profile/complete-profile',
+      buildContextValue({ status: 'unauthenticated' })
+    );
+    assert.equal(unauthHtml, '');
+
+    // Shows loading state while refreshing session
+    const checkingHtml = renderCustomerRoutes(
+      '/profile/complete-profile',
+      buildContextValue({ status: 'checking' })
+    );
+    assert.match(checkingHtml, /Checking your session/);
+
+    // Renders form with read-only verified mobile when profile_incomplete
+    const incompleteHtml = renderCustomerRoutes(
+      '/profile/complete-profile',
+      buildContextValue({
+        status: 'profile_incomplete',
+        customer: {
+          id: '22222222-2222-2222-2222-222222222222',
+          mobile_number: '+919123456789',
+          full_name: null,
+          phone_verified: true,
+          phone_verified_at: '2026-12-30T15:00:00Z',
+          profile_completed: false,
+        },
+      })
+    );
+    assert.match(incompleteHtml, /Complete Your Profile/);
+    assert.match(incompleteHtml, /\+91 91234 56789/);
+    assert.match(incompleteHtml, /readOnly=""/i);
+    assert.match(incompleteHtml, />Continue<\/button>/);
+  });
+
+  it('confirms mock auth files are removed and admin auth renders independently', () => {
+    assert.equal(
+      fs.existsSync(
+        path.join(frontendRoot, 'src', 'mocks', 'customerAuthMock.ts')
+      ),
+      false
+    );
+    assert.equal(
+      fs.existsSync(
+        path.join(frontendRoot, 'src', 'api', 'customerAuthTypes.ts')
+      ),
+      false
+    );
+
     const adminHtml = renderToStaticMarkup(
       React.createElement(
         AdminAuthProviderComp,
@@ -511,7 +636,6 @@ describe('Customer Auth Pages, Route Guards, and Admin Auth Isolation UI Renderi
         )
       )
     );
-
     assert.match(adminHtml, /Verifying administrator session/);
   });
 });

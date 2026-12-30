@@ -21,7 +21,6 @@ const CategoriesManagement: React.FC = () => {
     addCategoryItem, 
     updateCategoryItem, 
     deleteCategoryItem, 
-    toggleCategoryItemActive, 
     reorderCategoryItems,
     adminSearchQuery 
   } = useStore();
@@ -245,45 +244,33 @@ const CategoriesManagement: React.FC = () => {
             />
           </div>
 
-          {/* Active & Submit button */}
-          <div className="flex items-center justify-between sm:justify-end gap-4 h-11">
-            <label className="flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={formData.isActive ?? true}
-                onChange={e => setFormData(prev => ({ ...prev, isActive: e.target.checked }))}
-                className="w-4 h-4 text-primary-600 rounded focus:ring-primary-500 border-gray-300"
-              />
-              <span className="text-sm font-medium text-gray-700">Active</span>
-            </label>
-
-            <div className="flex items-center gap-2">
-              {editingId && (
-                <button
-                  type="button"
-                  onClick={handleCancelEdit}
-                  className="px-4 py-2.5 rounded-xl text-sm font-medium text-gray-600 hover:bg-gray-100 transition"
-                >
-                  Cancel
-                </button>
-              )}
+          {/* Submit button */}
+          <div className="flex items-center justify-end gap-2 h-11">
+            {editingId && (
               <button
-                type="submit"
-                className="bg-primary-600 hover:bg-primary-700 text-white px-5 py-2.5 rounded-xl text-sm font-bold shadow-sm transition flex items-center gap-1.5 whitespace-nowrap"
+                type="button"
+                onClick={handleCancelEdit}
+                className="px-4 py-2.5 rounded-xl text-sm font-medium text-gray-600 hover:bg-gray-100 transition"
               >
-                {editingId ? (
-                  <>
-                    <Edit2 className="w-4 h-4" />
-                    Update Category
-                  </>
-                ) : (
-                  <>
-                    <Plus className="w-4 h-4" />
-                    Add Category
-                  </>
-                )}
+                Cancel
               </button>
-            </div>
+            )}
+            <button
+              type="submit"
+              className="bg-primary-600 hover:bg-primary-700 text-white px-5 py-2.5 rounded-xl text-sm font-bold shadow-sm transition flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {editingId ? (
+                <>
+                  <Edit2 className="w-4 h-4" />
+                  Update Category
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4" />
+                  Add Category
+                </>
+              )}
+            </button>
           </div>
         </form>
       </div>
@@ -308,9 +295,6 @@ const CategoriesManagement: React.FC = () => {
                 <th className="p-4 font-semibold text-gray-600 text-xs uppercase tracking-wider">
                   Food Dishes
                 </th>
-                <th className="p-4 font-semibold text-gray-600 text-xs uppercase tracking-wider">
-                  Status
-                </th>
                 <th className="p-4 font-semibold text-gray-600 text-xs uppercase tracking-wider text-right">
                   Actions
                 </th>
@@ -319,7 +303,7 @@ const CategoriesManagement: React.FC = () => {
             <tbody className="divide-y divide-gray-50">
               {filteredCategories.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="p-8 text-center text-gray-500">
+                  <td colSpan={4} className="p-8 text-center text-gray-500">
                     <FolderTree className="w-10 h-10 mx-auto text-gray-300 mb-2" />
                     No categories found. Create a category above.
                   </td>
@@ -400,24 +384,6 @@ const CategoriesManagement: React.FC = () => {
                           <UtensilsCrossed className="w-3.5 h-3.5 text-amber-600" />
                           {itemCount} {itemCount === 1 ? 'item' : 'items'}
                         </span>
-                      </td>
-
-                      {/* Status Toggle */}
-                      <td className="p-4">
-                        <button
-                          type="button"
-                          onClick={() => toggleCategoryItemActive(cat.id)}
-                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 ${
-                            cat.isActive ? 'bg-emerald-500' : 'bg-gray-200'
-                          }`}
-                          title={cat.isActive ? 'Click to deactivate' : 'Click to activate'}
-                        >
-                          <span
-                            className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                              cat.isActive ? 'translate-x-5' : 'translate-x-0'
-                            }`}
-                          />
-                        </button>
                       </td>
 
                       {/* Actions */}

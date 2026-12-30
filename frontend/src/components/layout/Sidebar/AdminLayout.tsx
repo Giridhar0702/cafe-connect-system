@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, Pizza, ShoppingBag, Users, MessageSquare, MapPin, Menu, X, Bell, Package, Bike, User, Edit2, Search, Layers } from 'lucide-react';
+import { Outlet, Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, Pizza, ShoppingBag, Users, MessageSquare, MapPin, Menu, X, Bell, Package, Bike, User, Edit2, Search, Layers, AlertCircle } from 'lucide-react';
+import { AdminApiError } from '../../../api/adminApi';
+import { useAdminAuth } from '../../../store/AdminAuthContext';
 import { useStore } from '../../../store/StoreContext';
 
 const playNotificationSound = () => {
@@ -32,16 +34,13 @@ const playNotificationSound = () => {
 const AdminLayout: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { orders, isAdminLoggedIn, setAdminLoggedIn, adminSearchQuery, setAdminSearchQuery } = useStore();
+  const { orders, adminSearchQuery, setAdminSearchQuery } = useStore();
+  const { status, serviceError, logout, refreshSession } = useAdminAuth();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
   const prevOrdersLength = useRef(orders.length);
-
-  useEffect(() => {
-    if (!isAdminLoggedIn) {
-      navigate('/admin/login');
-    }
-  }, [isAdminLoggedIn, navigate]);
 
   useEffect(() => {
     // Detect new orders
@@ -58,6 +57,33 @@ const AdminLayout: React.FC = () => {
     navigate('/admin/orders');
   };
 
+  const handleSignOut = async () => {
+    if (isSigningOut) return;
+    setLogoutError('');
+    setIsSigningOut(true);
+
+    try {
+      await logout();
+      navigate('/admin/login', { replace: true });
+    } catch (err) {
+      if (err instanceof AdminApiError) {
+        if (err.isNetworkError) {
+          setLogoutError('Unable to reach the server to sign out. Please check your connection and try again.');
+        } else if (err.status === 503) {
+          setLogoutError('Authentication service is temporarily unavailable. Sign-out could not be completed.');
+        } else if (err.status === 403) {
+          setLogoutError('Sign-out request was blocked by security checks. Please reload and try again.');
+        } else {
+          setLogoutError('Sign-out failed. Please try again.');
+        }
+      } else {
+        setLogoutError('Sign-out failed. Please try again.');
+      }
+    } finally {
+      setIsSigningOut(false);
+    }
+  };
+
   const navItems = [
     { name: 'Dashboard', path: '/admin', icon: <LayoutDashboard className="w-5 h-5" /> },
     { name: 'Food Menu', path: '/admin/foods', icon: <Pizza className="w-5 h-5" /> },
@@ -70,8 +96,57 @@ const AdminLayout: React.FC = () => {
     { name: 'Reviews', path: '/admin/reviews', icon: <MessageSquare className="w-5 h-5" /> },
   ];
 
-  if (!isAdminLoggedIn) {
-    return null;
+  if (status === 'checking') {
+    return (
+      <div className="min-h-screen bg-[#F4F5F7] flex items-center justify-center p-4">
+        <div className="text-sm font-medium text-gray-600">
+          Verifying administrator session...
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'unauthenticated') {
+    return (
+      <Navigate
+        to="/admin/login"
+        replace
+        state={{ from: `${location.pathname}${location.search}` }}
+      />
+    );
+  }
+
+  if (status === 'unavailable') {
+    return (
+      <div className="min-h-screen bg-[#F4F5F7] flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-8 max-w-md w-full text-center space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+            <AlertCircle className="w-6 h-6" />
+          </div>
+          <h2 className="text-lg font-bold text-gray-900">
+            Authentication Service Unavailable
+          </h2>
+          <p className="text-sm text-gray-600">
+            {serviceError || 'Unable to verify your administrator session right now.'}
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => void refreshSession()}
+              className="px-5 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-700 text-white text-sm font-bold shadow-sm transition"
+            >
+              Retry
+            </button>
+            <Link
+              to="/admin/login"
+              className="px-5 py-2.5 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-sm font-semibold transition"
+            >
+              Admin Sign In
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -157,18 +232,44 @@ const AdminLayout: React.FC = () => {
               )}
             </button>
             <div 
-              className="flex items-center border-l border-gray-200 pl-6 cursor-pointer hover:opacity-80 transition-opacity"
-              onClick={() => {
-                setAdminLoggedIn(false);
-                navigate('/admin/login');
+              role="button"
+              tabIndex={0}
+              aria-disabled={isSigningOut}
+              className={`flex items-center border-l border-gray-200 pl-6 transition-opacity ${
+                isSigningOut ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:opacity-80'
+              }`}
+              onClick={() => void handleSignOut()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  void handleSignOut();
+                }
               }}
             >
               <User className="w-5 h-5 text-gray-600 mr-2" />
-              <span className="font-medium text-gray-600 text-sm tracking-wide uppercase mr-4">SIGNOUT</span>
+              <span className="font-medium text-gray-600 text-sm tracking-wide uppercase mr-4">
+                {isSigningOut ? 'SIGNING OUT...' : 'SIGNOUT'}
+              </span>
             </div>
           </div>
         </header>
         <main className="flex-1 p-4 md:p-8 overflow-x-auto">
+          {logoutError && (
+            <div className="mb-4 p-4 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-center justify-between text-sm">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+                <span className="font-medium">{logoutError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLogoutError('')}
+                className="text-red-500 hover:text-red-700 p-1"
+                aria-label="Dismiss error"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

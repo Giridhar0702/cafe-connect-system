@@ -13,9 +13,6 @@ interface StoreContextType {
   locations: DeliveryLocation[];
   deliveryPartners: DeliveryPartner[];
   
-  isAdminLoggedIn: boolean;
-  setAdminLoggedIn: (status: boolean) => void;
-  
   isStoreOpen: boolean;
   storeReopenDate: string;
   storeCloseReason: string;
@@ -135,15 +132,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       { id: '2', name: 'Suresh', phone: '8765432109', active: true }
     ];
   });
-
-  const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(() => {
-    return localStorage.getItem('isAdminLoggedIn') === 'true';
-  });
-
-  const setAdminLoggedIn = (status: boolean) => {
-    setIsAdminLoggedIn(status);
-    localStorage.setItem('isAdminLoggedIn', String(status));
-  };
 
   const [isStoreOpen, setIsStoreOpen] = useState<boolean>(() => {
     const saved = localStorage.getItem('isStoreOpen');
@@ -390,7 +378,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       addOffer, toggleOfferActive, deleteOffer,
       locations, addLocation, updateLocation, toggleLocationActive, deleteLocation,
       deliveryPartners, addDeliveryPartner, updateDeliveryPartner, toggleDeliveryPartnerActive, deleteDeliveryPartner,
-      isAdminLoggedIn, setAdminLoggedIn,
       isStoreOpen, storeReopenDate, storeCloseReason, storeCloseType, setStoreStatus,
       adminSearchQuery, setAdminSearchQuery
     }}>

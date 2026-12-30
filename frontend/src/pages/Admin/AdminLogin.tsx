@@ -1,25 +1,101 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useStore } from '../../store/StoreContext';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { User, LogIn, AlertCircle, ShieldCheck, KeyRound } from 'lucide-react';
+import { AdminApiError } from '../../api/adminApi';
+import { useAdminAuth } from '../../store/AdminAuthContext';
+
+function getSafeRedirectPath(state: unknown): string {
+  if (
+    typeof state === 'object' &&
+    state !== null &&
+    'from' in state &&
+    typeof (state as { from: unknown }).from === 'string'
+  ) {
+    const candidate = (state as { from: string }).from;
+    if (candidate.startsWith('/admin') && !candidate.startsWith('/admin/login')) {
+      return candidate;
+    }
+  }
+  return '/admin';
+}
+
+function mapLoginErrorMessage(err: unknown): string {
+  if (err instanceof AdminApiError) {
+    if (err.isNetworkError) {
+      return 'Unable to reach the authentication server. Please check that the backend is running and try again.';
+    }
+
+    switch (err.status) {
+      case 401:
+        return 'Invalid username or password';
+      case 403:
+        return 'Login request was rejected due to an untrusted origin. Please access the admin portal from the configured address.';
+      case 422:
+        return 'Please enter a valid username and password.';
+      case 429:
+        if (err.retryAfterSeconds) {
+          return `Too many login attempts. Please try again in ${err.retryAfterSeconds} seconds.`;
+        }
+        return 'Too many login attempts. Please wait a moment and try again.';
+      case 503:
+        return 'Authentication service is temporarily unavailable. Please try again later.';
+      default:
+        return 'Unable to sign in right now. Please try again.';
+    }
+  }
+
+  return 'Unable to sign in right now. Please try again.';
+}
 
 const AdminLogin: React.FC = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const { setAdminLoggedIn } = useStore();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const { status, serviceError, login } = useAdminAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectPath = getSafeRedirectPath(location.state);
 
-  const handleLogin = (e: React.FormEvent) => {
+  if (status === 'authenticated') {
+    return <Navigate to={redirectPath} replace />;
+  }
+
+  if (status === 'checking') {
+    return (
+      <div className="min-h-[100dvh] relative flex items-center justify-center p-4 overflow-hidden bg-black">
+        <div className="text-center text-gray-300 text-sm font-medium">
+          Verifying administrator session...
+        </div>
+      </div>
+    );
+  }
+
+  const displayedError =
+    error || (status === 'unavailable' && serviceError ? serviceError : '');
+
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    if (isSubmitting) return;
 
-    // Mock Authentication
-    if (username === 'admin' && password === 'admin123') {
-      setAdminLoggedIn(true);
-      navigate('/admin');
-    } else {
-      setError('Invalid username or password');
+    const trimmedUsername = username.trim();
+    if (!trimmedUsername || !password) {
+      setError('Please enter a valid username and password.');
+      return;
+    }
+
+    setError('');
+    setIsSubmitting(true);
+
+    try {
+      await login(trimmedUsername, password);
+      setPassword('');
+      navigate(redirectPath, { replace: true });
+    } catch (err) {
+      setError(mapLoginErrorMessage(err));
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -63,10 +139,10 @@ const AdminLogin: React.FC = () => {
             <p className="text-gray-300 text-sm mt-1 text-center">Secure portal access</p>
           </div>
           
-          {error && (
+          {displayedError && (
             <div className="mb-6 p-4 bg-red-500/20 backdrop-blur-md text-red-200 rounded-2xl flex items-start text-sm border border-red-500/30">
               <AlertCircle className="w-5 h-5 mr-3 flex-shrink-0 text-red-400" />
-              <span className="font-medium">{error}</span>
+              <span className="font-medium">{displayedError}</span>
             </div>
           )}
 
@@ -82,9 +158,11 @@ const AdminLogin: React.FC = () => {
                 <input
                   type="text"
                   required
+                  autoComplete="username"
+                  disabled={isSubmitting}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  className="block w-full pl-11 pr-4 py-3.5 bg-gray-900/50 border border-gray-600/50 rounded-2xl text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all hover:bg-gray-900/70"
+                  className="block w-full pl-11 pr-4 py-3.5 bg-gray-900/50 border border-gray-600/50 rounded-2xl text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all hover:bg-gray-900/70 disabled:opacity-60"
                   placeholder="Enter admin username"
                 />
               </div>
@@ -101,9 +179,11 @@ const AdminLogin: React.FC = () => {
                 <input
                   type="password"
                   required
+                  autoComplete="current-password"
+                  disabled={isSubmitting}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="block w-full pl-11 pr-4 py-3.5 bg-gray-900/50 border border-gray-600/50 rounded-2xl text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all hover:bg-gray-900/70"
+                  className="block w-full pl-11 pr-4 py-3.5 bg-gray-900/50 border border-gray-600/50 rounded-2xl text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-transparent transition-all hover:bg-gray-900/70 disabled:opacity-60"
                   placeholder="Enter your password"
                 />
               </div>
@@ -111,9 +191,10 @@ const AdminLogin: React.FC = () => {
 
             <button
               type="submit"
-              className="w-full flex justify-center items-center py-4 px-4 border border-transparent rounded-2xl shadow-xl text-base font-bold text-white bg-primary-600 hover:bg-primary-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 focus:ring-primary-500 transition-all hover:-translate-y-0.5 active:translate-y-0 mt-8 group"
+              disabled={isSubmitting}
+              className="w-full flex justify-center items-center py-4 px-4 border border-transparent rounded-2xl shadow-xl text-base font-bold text-white bg-primary-600 hover:bg-primary-500 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-gray-900 focus:ring-primary-500 transition-all hover:-translate-y-0.5 active:translate-y-0 mt-8 group disabled:opacity-60 disabled:cursor-not-allowed disabled:hover:translate-y-0"
             >
-              Sign In Securely
+              {isSubmitting ? 'Signing In...' : 'Sign In Securely'}
               <LogIn className="ml-2 -mr-1 w-5 h-5 group-hover:translate-x-1 transition-transform" />
             </button>
           </form>
